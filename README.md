@@ -21,3 +21,6 @@ See [architecture](docs/PORT.md), [upstream licenses and sources](docs/UPSTREAM.
 
 ## Primary experimental path: Xita
 The original Xbox revision is now the target of a separate Xita discovery pipeline. See [Xita integration and local commands](docs/XITA.md). The existing C++ recompiler remains a reference path; neither is a playable Vita build yet.
+
+## SAPE performance infrastructure (B003)
+Independent priority worker pool and optional CPU3 hardware probe. See [lab instructions](docs/SAPE.md). No game gameplay yet.

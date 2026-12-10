@@ -1,0 +1,22 @@
+name: SAPE VitaSDK hardware lab
+on:
+  push:
+    paths:
+      - 'runtime/sape/**'
+      - '.github/workflows/sape-vita.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  vita:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build diagnostic VPK with VitaSDK
+        run: |
+          docker run --rm -v "$PWD:/workspace" -w /workspace vitasdk/vitasdk:2026.08 sh -lc 'cmake -S runtime/sape -B build/sape-vita -DCMAKE_BUILD_TYPE=Release && cmake --build build/sape-vita -j2'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SAPE-Lab-B003
+          path: build/sape-vita/SAPE-Lab-B003.vpk
+          if-no-files-found: error
