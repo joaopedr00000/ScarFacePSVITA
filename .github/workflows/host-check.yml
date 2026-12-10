@@ -1,0 +1,22 @@
+name: Host and ARM compilation probes
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - run: cmake -S runtime -B build/probe && cmake --build build/probe && ctest --test-dir build/probe --output-on-failure
+      - name: Compile guest mapping and synthetic test for ARMv7 Cortex-A9
+        run: |
+          clang --target=armv7a-none-eabi -mcpu=cortex-a9 -ffreestanding -std=c11 -Wall -Wextra -Werror -I runtime -c runtime/guest_memory.c -o build/probe/guest_memory.arm.o
+          clang --target=armv7a-none-eabi -mcpu=cortex-a9 -ffreestanding -std=c11 -Wall -Wextra -Werror -I runtime -c tests/guest_memory_test.c -o build/probe/guest_memory_test.arm.o
+          readelf -h build/probe/guest_memory.arm.o
