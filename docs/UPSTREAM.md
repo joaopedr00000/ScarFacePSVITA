@@ -1,0 +1,8 @@
+# Sources and distribution
+- [Scarface XBE Recomp](https://github.com/efm-games/scarface-recomp) v1.3.2 upstream: Windows x64; pinned checkout includes game-specific hooks, configuration, XDK 5849 signatures and SDK 0.1.0. No root license was present at the examined revision. Do not redistribute its game-specific code without permission. Local reference checkout only.
+- [XboxXBE-Recomp](https://github.com/TGP482/XboxXBE-Recomp): vendored SDK in the pinned upstream checkout has MIT license (TGP482). Preserve license and third-party notices when copying eligible portions.
+- [Scarface PC decompilation](https://github.com/scarface-decomp/scarface_decomp): GPLv3 license, incomplete; optional reference checkout, not linked. Respect GPL if integrating covered code and verify the rights to game-derived material.
+- [vitaGL](https://github.com/Rinnegatamante/vitaGL), [VitaSDK](https://vitasdk.org/), [vita-headers](https://github.com/vitasdk/vita-headers), [vdpm](https://github.com/vitasdk/vdpm): target tooling; check dependency notices and toolchain/package revisions before producing releases.
+- [Remastered Project](https://neonixmods.com/projects/scarface-remastered-project/): optional visual reference and user-supplied assets only; no bundled textures or models without permission. PC replacements need mapping to Xbox resource IDs and alpha/format validation.
+- [Vita3K](https://vita3k.org/): emulator smoke tests; performance must be verified on retail hardware.
+- User owns and supplies an extracted Xbox copy. No game binaries, assets, generated code, or protected SDK contents committed. The upstream recompiler regenerates local code from the user's executable.

@@ -1,0 +1,14 @@
+/external/
+/build/
+/assets/
+/generated/
+/game-data/
+/private/
+*.xbe
+*.xiso
+*.iso
+*.vpk
+*.self
+*.elf
+*.log
+__pycache__/

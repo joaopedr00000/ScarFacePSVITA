@@ -1,0 +1,32 @@
+{
+  "scarface": {
+    "url": "https://github.com/efm-games/scarface-recomp.git",
+    "commit": "d8a38abfca16f6047787c9a08fc75bd070fad1a4",
+    "directory": "scarface-recomp",
+    "group": "core"
+  },
+  "reference": {
+    "url": "https://github.com/scarface-decomp/scarface_decomp.git",
+    "commit": "65fd6d4ea3a26a3a49825e4ba739838ff64f1fa6",
+    "directory": "scarface-decomp",
+    "group": "reference"
+  },
+  "vitaGL": {
+    "url": "https://github.com/Rinnegatamante/vitaGL.git",
+    "commit": "a226645aa83088ec6824b3e2c695c9bdf5b51217",
+    "directory": "vitaGL",
+    "group": "vita-gl"
+  },
+  "vitaHeaders": {
+    "url": "https://github.com/vitasdk/vita-headers.git",
+    "commit": "c00157c2abd6dfa05c126e7f2f4efb29e8431ba6",
+    "directory": "vita-headers",
+    "group": "vita-gl"
+  },
+  "vdpm": {
+    "url": "https://github.com/vitasdk/vdpm.git",
+    "commit": "3e1cef9b2cfea36dba0ce7b03f32ee6c52499e3b",
+    "directory": "vdpm",
+    "group": "vita-gl"
+  }
+}

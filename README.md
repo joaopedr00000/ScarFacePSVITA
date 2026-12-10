@@ -1,9 +1,20 @@
 # ScarFacePSVITA
 
-Unofficial research project for a native PS Vita port of Scarface: The World Is Yours (2006), using the original Xbox game's logic, not a remake.
+Native PS Vita port research for **Scarface: The World Is Yours (2006)**. Preserve the original Xbox game, campaign and assets; no remake or full Xbox emulator.
 
-**Status: pre-port / no playable build.** The upstream Xbox recompilation targets Windows x64. ARMv7 code generation, guest memory, kernel and graphics/audio backends must be ported before gameplay can run.
+**Current milestone: B001 preparation, not playable.** No VPK or gameplay is claimed. The Windows x64 upstream recomp is not yet an ARMv7 runtime.
 
-No original game assets, generated game code or remaster assets are distributed. Users must supply their own legally acquired game. Third-party licensing must be respected; the game-specific recomp repository has no root license identified, so it is referenced rather than vendored.
+## Setup (Linux development host)
+Requirements: Python 3.11+, Git, CMake 3.25+, Ninja, Clang, a VitaSDK installation with VITASDK set for future target work.
+```sh
+python3 tools/bootstrap.py
+cmake -S tools/recompiler -B build/recompiler -G Ninja -DCMAKE_CXX_COMPILER=clang++
+cmake --build build/recompiler
+python3 tools/prepare_game.py /path/to/extracted/xbox/game
+python3 -m unittest discover -s tests -v
+```
+The host recompiler build is experimental and unverified on this project. The preparation command requires the exact known Xbox executable and produces local C++ files, not a Vita binary.
 
-See the dependency bootstrap and engineering notes in this repository as they are added.
+`python3 tools/bootstrap.py --reference` also retrieves the PC decompilation for comparison only. `python3 tools/bootstrap.py --vita-gl` retrieves vitaGL sources; installation is separate.
+
+See [architecture](docs/PORT.md), [upstream licenses and sources](docs/UPSTREAM.md), and [dependency lock](dependencies.json). No copyrighted game files, generated game code, original artwork or remaster content should be committed. Users supply their legally acquired game. The first milestone is actual ARM guest execution, not a standalone demo or a placeholder menu.
