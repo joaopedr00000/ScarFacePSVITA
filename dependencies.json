@@ -28,5 +28,11 @@
     "commit": "3e1cef9b2cfea36dba0ce7b03f32ee6c52499e3b",
     "directory": "vdpm",
     "group": "vita-gl"
+  },
+  "xita": {
+    "url": "https://github.com/Xita-Project/xita.git",
+    "commit": "896d6512b6d8c11279de927284e23f86d674bd2d",
+    "directory": "xita",
+    "group": "core"
   }
 }

@@ -18,3 +18,6 @@ The host recompiler build is experimental and unverified on this project. The pr
 `python3 tools/bootstrap.py --reference` also retrieves the PC decompilation for comparison only. `python3 tools/bootstrap.py --vita-gl` retrieves vitaGL sources; installation is separate.
 
 See [architecture](docs/PORT.md), [upstream licenses and sources](docs/UPSTREAM.md), and [dependency lock](dependencies.json). No copyrighted game files, generated game code, original artwork or remaster content should be committed. Users supply their legally acquired game. The first milestone is actual ARM guest execution, not a standalone demo or a placeholder menu.
+
+## Primary experimental path: Xita
+The original Xbox revision is now the target of a separate Xita discovery pipeline. See [Xita integration and local commands](docs/XITA.md). The existing C++ recompiler remains a reference path; neither is a playable Vita build yet.
