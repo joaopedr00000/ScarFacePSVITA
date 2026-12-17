@@ -1,4 +1,5 @@
 #include "cpu/x86_ops.h"
+#include "guest_map.h"
 #include <vector>
 #include <cstdio>
 #ifdef __vita__
@@ -9,7 +10,7 @@ static bool run() {
     std::vector<uint8_t> a(8192),b(4096);
     if(!map.map(0x80000000,a.data(),4096)||!map.map(0xf0000000,a.data(),4096)||
        !map.map(0x80001000,b.data(),4096))return false;
-    auto* base=reinterpret_cast<uint8_t*>(&map);
+    auto* base=map.abi_base();
     X86_MEM64(0x80000ffd)=0x1122334455667788ull;
     if(uint64_t(X86_MEM64(0x80000ffd))!=0x1122334455667788ull)return false;
     X86_MEM32(0x80000003)=0xfedcba98u;

@@ -5,7 +5,8 @@ on:
       - 'port/vita/**'
       - 'sdk/runtime/cpu/fiber*'
       - 'sdk/runtime/cpu/x86_ops.h'
-      - 'sdk/runtime/cpu/guest_access.h'
+      - 'sdk/runtime/cpu/guest_access.*'
+      - 'sdk/runtime/cpu/guest_abi_view.h'
       - 'sdk/tools/recomp/**'
       - 'sdk/runtime/gpu/index_bounds.h'
       - 'sdk/runtime/gpu/vertex.cpp'
@@ -32,7 +33,7 @@ jobs:
           grep -qx INDEX_NEON=PASS /tmp/runtime.log
       - name: Execute segmented x86 instruction ABI on ARM32
         run: |
-          arm-linux-gnueabihf-g++ -std=c++17 -O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -DSCARFACE_SEGMENTED_GUEST -I sdk/runtime port/vita/guest_abi_probe.cpp -o /tmp/guest-abi
+          arm-linux-gnueabihf-g++ -std=c++17 -O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -DSCARFACE_SEGMENTED_GUEST -I sdk/runtime port/vita/guest_abi_probe.cpp sdk/runtime/cpu/guest_access.cpp -o /tmp/guest-abi
           qemu-arm -cpu cortex-a9 -L /usr/arm-linux-gnueabihf /tmp/guest-abi | tee /tmp/guest-abi.log
           grep -qx GUEST_ABI=PASS /tmp/guest-abi.log
   vitasdk:

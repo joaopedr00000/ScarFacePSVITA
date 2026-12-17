@@ -1,21 +1,40 @@
 #pragma once
-#include "../../../port/vita/guest_map.h"
-#include <cstdlib>
-#include <cstdio>
+#include "guest_abi_view.h"
+#include <cstring>
 namespace scarface::guest {
-inline vita::GuestMap& Map(uint8_t* base) {return *reinterpret_cast<vita::GuestMap*>(base);}
-[[noreturn]] inline void Fault(uint32_t va,size_t n) {
-    std::fprintf(stderr,"guest memory fault: %08x + %zu\n",unsigned(va),n);
-    std::abort();
+inline View& GetView(uint8_t* base) { return *reinterpret_cast<View*>(base); }
+[[noreturn]] void Fault(uint32_t va,size_t n);
+uint8_t* SlowSpan(uint8_t* base,uint32_t va,size_t n);
+bool SlowRead(uint8_t* base,uint32_t va,void* dst,size_t n);
+bool SlowWrite(uint8_t* base,uint32_t va,const void* src,size_t n);
+inline uint8_t* PageSpan(uint8_t* base,uint32_t va,size_t n) {
+    const uint32_t offset=va&4095u;
+    if(!n||n>4096u-offset)return nullptr;
+    auto* leaf=GetView(base).leaves[va>>22];
+    if(!leaf)return nullptr;
+    auto* page=leaf[(va>>12)&1023];
+    return page?page+offset:nullptr;
+}
+inline uint8_t* TrySpan(uint8_t* base,uint32_t va,size_t n) {
+    if(auto* p=PageSpan(base,va,n))return p;
+    return SlowSpan(base,va,n);
 }
 inline uint8_t* Span(uint8_t* base,uint32_t va,size_t n) {
-    auto* p=Map(base).span(va,n); if(!p)Fault(va,n);return p;
+    auto* p=TrySpan(base,va,n);if(!p)Fault(va,n);return p;
+}
+inline bool Read(uint8_t* base,uint32_t va,void* dst,size_t n) {
+    if(auto* p=PageSpan(base,va,n)){std::memcpy(dst,p,n);return true;}
+    return SlowRead(base,va,dst,n);
+}
+inline bool Write(uint8_t* base,uint32_t va,const void* src,size_t n) {
+    if(auto* p=PageSpan(base,va,n)){std::memcpy(p,src,n);return true;}
+    return SlowWrite(base,va,src,n);
 }
 template<class T> inline T Load(uint8_t* base,uint32_t va) {
-    T v{};if(!Map(base).read(va,&v,sizeof v))Fault(va,sizeof v);return v;
+    T v{};if(!Read(base,va,&v,sizeof v))Fault(va,sizeof v);return v;
 }
 template<class T> inline void Store(uint8_t* base,uint32_t va,T v) {
-    if(!Map(base).write(va,&v,sizeof v))Fault(va,sizeof v);
+    if(!Write(base,va,&v,sizeof v))Fault(va,sizeof v);
 }
 template<class T> struct Ref {
     uint8_t* base;uint32_t va;
@@ -26,24 +45,28 @@ template<class T> struct Ref {
 inline void RepMovs(X86Context& c,uint8_t* base,uint32_t w) {
     if(w!=1&&w!=2&&w!=4)Fault(c.esi,w);
     const uint64_t len=uint64_t(c.ecx)*w;
-    if(!c.df&&len&&len<=SIZE_MAX) {
-        auto* s=Map(base).span(c.esi,size_t(len));auto* d=Map(base).span(c.edi,size_t(len));
-        // Compare translated pointers, not guest VAs: physical aliases can overlap.
+    if(!c.df&&len&&len<=__SIZE_MAX__) {
+        auto* s=TrySpan(base,c.esi,size_t(len));auto* d=TrySpan(base,c.edi,size_t(len));
         if(s&&d&&(uintptr_t(d)<=uintptr_t(s)||uintptr_t(d)-uintptr_t(s)>=len)) {
             std::memmove(d,s,size_t(len));c.esi+=uint32_t(len);c.edi+=uint32_t(len);c.ecx=0;return;
         }
     }
     while(c.ecx) {
         uint32_t v=0;
-        if(!Map(base).read(c.esi,&v,w))Fault(c.esi,w);
-        if(!Map(base).write(c.edi,&v,w))Fault(c.edi,w);
+        if(!Read(base,c.esi,&v,w))Fault(c.esi,w);
+        if(!Write(base,c.edi,&v,w))Fault(c.edi,w);
         const uint32_t delta=c.df?0u-w:w;c.esi+=delta;c.edi+=delta;--c.ecx;
     }
 }
 inline void RepStos(X86Context& c,uint8_t* base,uint32_t w) {
     if(w!=1&&w!=2&&w!=4)Fault(c.edi,w);
+    if(!c.df&&w==1&&c.ecx) {
+        if(auto* p=TrySpan(base,c.edi,c.ecx)){
+            std::memset(p,uint8_t(c.eax),c.ecx);c.edi+=c.ecx;c.ecx=0;return;
+        }
+    }
     while(c.ecx) {
-        if(!Map(base).write(c.edi,&c.eax,w))Fault(c.edi,w);
+        if(!Write(base,c.edi,&c.eax,w))Fault(c.edi,w);
         c.edi+=c.df?0u-w:w;--c.ecx;
     }
 }

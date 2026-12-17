@@ -5,6 +5,7 @@
 #include <new>
 #include <cstring>
 #include <algorithm>
+#include "../../sdk/runtime/cpu/guest_abi_view.h"
 namespace scarface::vita {
 // 4GB logical addresses without reserving 4GB of host VA.
 // Mapping changes only at quiescent points; host backing is owned by the caller.
@@ -13,6 +14,7 @@ class GuestMap {
     static constexpr uint32_t page=4096, slots=1024;
     struct Leaf { uint8_t* p[slots]{}; };
     std::unique_ptr<Leaf> root[slots];
+    guest::View view;
     static bool range(uint32_t va,uint32_t bytes) {
         return bytes && !(va&(page-1)) && !(bytes&(page-1)) &&
             uint64_t(va)+bytes<=0x100000000ull;
@@ -22,13 +24,17 @@ class GuestMap {
         return leaf?leaf->p[(va>>12)&1023]:nullptr;
     }
 public:
+    GuestMap(){view.owner=this;}
+    GuestMap(const GuestMap&)=delete;
+    GuestMap& operator=(const GuestMap&)=delete;
+    uint8_t* abi_base(){return reinterpret_cast<uint8_t*>(&view);}
     bool map(uint32_t va,uint8_t* data,uint32_t bytes) {
         if(!range(va,bytes)||!data)return false;
         for(uint64_t off=0;off<bytes;off+=page) {
             const auto a=uint32_t(uint64_t(va)+off);
             if(at(a))return false;
             auto& leaf=root[a>>22];
-            if(!leaf) {leaf.reset(new(std::nothrow) Leaf);if(!leaf)return false;}
+            if(!leaf) {leaf.reset(new(std::nothrow) Leaf);if(!leaf)return false;view.leaves[a>>22]=leaf->p;}
         }
         for(uint64_t off=0;off<bytes;off+=page) {
             const auto a=uint32_t(uint64_t(va)+off);

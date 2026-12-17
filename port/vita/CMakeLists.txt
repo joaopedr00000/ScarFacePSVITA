@@ -22,7 +22,7 @@ target_link_libraries(runtime_probe PRIVATE SceIofilemgr_stub SceKernelThreadMgr
 vita_create_self(runtime-eboot.bin runtime_probe)
 vita_create_vpk(ScarfaceVita-RuntimeProbe.vpk SCFVIT002 runtime-eboot.bin VERSION 01.00 NAME "Scarface Vita Runtime Probe")
 
-add_executable(guest_abi_probe guest_abi_probe.cpp)
+add_executable(guest_abi_probe guest_abi_probe.cpp "${SDK}/cpu/guest_access.cpp")
 target_include_directories(guest_abi_probe PRIVATE "${SDK}")
 target_compile_features(guest_abi_probe PRIVATE cxx_std_17)
 target_compile_definitions(guest_abi_probe PRIVATE SCARFACE_SEGMENTED_GUEST)
