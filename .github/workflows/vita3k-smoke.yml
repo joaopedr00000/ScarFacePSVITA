@@ -37,7 +37,7 @@ jobs:
           chmod +x /tmp/Vita3K.AppImage
           cd /tmp
           ./Vita3K.AppImage --appimage-extract >/dev/null
-      - name: Run four real Vita guest probes (HLE, no proprietary firmware)
+      - name: Install official firmware and run four real Vita guest probes
         shell: bash
         run: |
           set +e
@@ -46,19 +46,29 @@ jobs:
           chmod 700 "$XDG_RUNTIME_DIR"
           export SDL_AUDIODRIVER=dummy QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1
           export EMU=/tmp/squashfs-root/AppRun
+          # Sony's public system-software download, linked from the official US support page.
+          curl -fL --retry 2 --max-time 120 'https://dus01.psv.update.playstation.net/update/psv/image/2022_0209/rel_f2c7b12fe85496ec88a0391b514d6e3b/PSVUPDAT.PUP' -o /tmp/PSVUPDAT.PUP || exit 1
+          sha256sum /tmp/PSVUPDAT.PUP > evidence/firmware-sha256.txt
+          timeout 120s "$EMU" --firmware /tmp/PSVUPDAT.PUP > evidence/firmware-install.txt 2>&1
+          fwrc=$?
+          cat evidence/firmware-install.txt
+          test "$fwrc" -eq 0 || exit "$fwrc"
+          # Font/preinstall packages are optional for these log-only homebrew probes.
+          # No Sony system binaries are included in CI artifacts.
           xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
             timeout 15s "$EMU" --help > evidence/cli.txt 2>&1
             cat evidence/cli.txt
             for name in Fiber Runtime GuestAbi Kernel; do
               vpk="$PWD/probes/ScarfaceVita-${name}Probe.vpk"
               test -s "$vpk" || { echo "missing $vpk"; continue; }
-              timeout 25s "$EMU" --console -B OpenGL "$vpk" > "evidence/$name.stdout.txt" 2>&1 &
+              timeout 25s "$EMU" --frontend sdl -B OpenGL "$vpk" > "evidence/$name.stdout.txt" 2>&1 &
               pid=$!
               sleep 5
               import -window root "evidence/$name-desktop.png" 2>/dev/null || true
               wait "$pid"
               echo "$?" > "evidence/$name.exit.txt"
               cat "evidence/$name.stdout.txt"
+              find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" /tmp/squashfs-root "$HOME/.local/share" -name vita3k.log -type f -exec cp {} "evidence/$name.vita3k.log" \\; 2>/dev/null || true
             done
           '
           find "$PWD" /tmp/squashfs-root "$HOME/.local/share" -type f \( -name 'fiber-b001.log' -o -name 'runtime-b002.log' -o -name 'guest-abi-b003.log' -o -name 'kernel-b005.log' \) -print 2>/dev/null | sort -u | tee evidence/guest-log-paths.txt
