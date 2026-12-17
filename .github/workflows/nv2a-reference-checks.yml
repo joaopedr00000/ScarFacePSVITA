@@ -1,0 +1,19 @@
+name: NV2A shader reference checks
+on:
+  push:
+    branches: ["diagnostics/renderer-path-audit"]
+    paths: ["port/vita/game/nv2a_ilu.h", "port/vita/game/nv2a_ilu_test.cpp", "port/vita/game/reference_backend.cpp", ".github/workflows/nv2a-reference-checks.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test scalar semantics on host
+        run: g++ -std=c++17 -O2 -Wall -Wextra port/vita/game/nv2a_ilu_test.cpp -o /tmp/nv2a-test && /tmp/nv2a-test
+      - name: Install ARMv7 compiler and emulator
+        run: sudo apt-get update -qq && sudo apt-get install -y g++-arm-linux-gnueabihf qemu-user
+      - name: Test scalar semantics on Cortex-A9 ARM32
+        run: arm-linux-gnueabihf-g++ -std=c++17 -O2 -mcpu=cortex-a9 -mfpu=neon -static port/vita/game/nv2a_ilu_test.cpp -o /tmp/nv2a-arm-test && qemu-arm -cpu cortex-a9 /tmp/nv2a-arm-test
