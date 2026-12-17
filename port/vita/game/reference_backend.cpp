@@ -1,4 +1,5 @@
 #include "rect.h"
+#include "nv2a_ilu.h"
 // Initial correctness-oriented software backend for the title's screen-space draws.
 // Unsupported states are counted and skipped, not represented as completed 3D rendering.
 #include <psp2/display.h>
@@ -49,19 +50,19 @@ bool vertex_program(const State& s,const std::array<V4,16>& in,V4& pos,V4& uv,V4
  std::array<V4,13> r{};std::array<V4,16> out{};out[3]={0,0,0,1};out[9]={0,0,0,1};int ar=0;bool wrote=false;
  auto& p=s.vs->program;
  for(size_t i=0;i+3<p.size();i+=4){const uint32_t* t=&p[i];auto f=[&](int j,int b,int n){return(t[j]>>b)&((1u<<n)-1);};
- unsigned mac=f(1,21,4),ilu=f(1,25,3);if(mac>13||ilu>4)return false;
+ unsigned mac=f(1,21,4),ilu=f(1,25,3);if(mac>13)return false;
  auto src=[&](int n){unsigned neg=0,sw[4]{},reg=0,mux=0;
  if(n==0){neg=f(1,8,1);for(int k=0;k<4;k++)sw[k]=f(1,6-2*k,2);reg=f(2,28,4);mux=f(2,26,2);}
  if(n==1){neg=f(2,25,1);for(int k=0;k<4;k++)sw[k]=f(2,23-2*k,2);reg=f(2,13,4);mux=f(2,11,2);}
- if(n==2){neg=f(2,10,1);for(int k=0;k<4;k++)sw[k]=f(2,8-2*k,2);reg=(f(2,0,2)<<2)|f(3,30,2);mux=f(3,28,2);if(ilu>=2)sw[1]=sw[2]=sw[3]=sw[0];}
+ if(n==2){neg=f(2,10,1);for(int k=0;k<4;k++)sw[k]=f(2,8-2*k,2);reg=(f(2,0,2)<<2)|f(3,30,2);mux=f(3,28,2);if(ilu>=2&&ilu<=6)sw[1]=sw[2]=sw[3]=sw[0];}
  V4 v{};if(mux==1&&reg<=12)v=reg==12?out[0]:r[reg];else if(mux==2)v=in[f(1,9,4)];else if(mux==3){int c=int(f(1,13,8))+(f(3,1,1)?ar:0);v=s.vsc[std::clamp(c,0,191)];}
  V4 a{};for(int k=0;k<4;k++)a[k]=v[sw[k]]*(neg?-1.f:1.f);return a;};
  V4 a=src(0),b=src(1),c=src(2),m{},z{};float dot=0;for(int j=0;j<(mac==7?4:3);j++)dot+=a[j]*b[j];if(mac==6)dot+=b[3];
  for(int j=0;j<4;j++){float mul=(a[j]==0||b[j]==0)?0:a[j]*b[j];switch(mac){case 1:case 13:m[j]=a[j];break;case 2:m[j]=mul;break;case 3:m[j]=a[j]+c[j];break;case 4:m[j]=mul+c[j];break;case 5:case 6:case 7:m[j]=dot;break;case 8:m={1,a[1]*b[1],a[2],b[3]};break;case 9:m[j]=std::min(a[j],b[j]);break;case 10:m[j]=std::max(a[j],b[j]);break;case 11:m[j]=a[j]<b[j];break;case 12:m[j]=a[j]>=b[j];break;}}
- if(ilu==1)z=c;else if(ilu>=2){if(c[0]==0)return false;float v=ilu==4?1.f/std::sqrt(std::abs(c[0])):1.f/c[0];z.fill(v);}
+ if(ilu)z=scarface::nv2a::Ilu(ilu,c);
  unsigned dest=f(3,20,4),om=f(3,12,4);auto write=[&](unsigned d,const V4& v,unsigned mask){if(d==12){masked(out[0],v,mask);wrote|=(mask!=0);}else if(d<12)masked(r[d],v,mask);};
  if(mac==13){if(!std::isfinite(m[0])||std::abs(m[0])>100000.f)return false;ar=int(std::floor(m[0]+0.001f));}else if(mac&&!(ilu&&dest==1))write(dest,m,f(3,24,4));if(ilu)write(mac?1:dest,z,f(3,16,4));
- if(om&&f(3,11,1)){unsigned o=f(3,3,8)&15;bool ui=f(3,2,1);masked(out[o],ui?z:m,om);if(o==0)wrote=true;}
+ if(om&&f(3,11,1)){unsigned o=f(3,3,8)&15;bool ui=f(3,2,1);if((ui&&ilu)||(!ui&&mac&&mac!=13)){masked(out[o],ui?z:m,om);if(o==0)wrote=true;}}
  if(f(3,0,1))break;
  }
  pos=out[0];uv=out[9];color=out[3];return wrote;
@@ -227,12 +228,13 @@ public:
  void Clear(const State& s,uint32_t n,const uint8_t* rect,uint32_t flags,uint32_t color,float,uint32_t)override{++clears;if(!(flags&kClearTarget))return;Image i;if(!image(s.rt,i))return;uint32_t mask=0;if(flags&0x10)mask|=0xff;if(flags&0x20)mask|=0xff00;if(flags&0x40)mask|=0xff0000;if(flags&0x80)mask|=0xff000000;auto fill=[&](int l,int t,int r,int b){l=std::clamp(l,0,int(i.d.width));r=std::clamp(r,0,int(i.d.width));t=std::clamp(t,0,int(i.d.height));b=std::clamp(b,0,int(i.d.height));for(int y=t;y<b;y++){auto* p=row(i,y);if(mask==0xffffffffu)std::fill(p+l,p+std::max(l,r),color);else for(int x=l;x<r;x++)p[x]=(p[x]&~mask)|(color&mask);}};if(!rect||!n)fill(0,0,i.d.width,i.d.height);else for(unsigned j=0;j<std::min(n,128u);j++){int32_t q[4];memcpy(q,rect+j*16,16);fill(q[0],q[1],q[2],q[3]);}}
  void Draw(const State& s,uint32_t prim,uint32_t start,uint32_t count,const uint8_t* ip)override{++draws;++window_draws;Image dst;TextureDesc td;
   // Intentionally restrict to small screen-space passes; full 3D, depth and complex combiner states remain unsupported.
-  if(count>128){RejectDraw(CountLimit);return;}
+  // Keep a bounded reference path, but accept normal mesh-sized draws.
+  if(count>65535){RejectDraw(CountLimit);return;}
   if(!image(s.rt,dst)){RejectDraw(Target);return;}
   {PathTimer t(texture_us);if(!Texture(s,td)){RejectDraw(TextureInput);return;}}
   {PathTimer t(assembly_us);if(!Assemble(s,prim,start,count,ip,a)){RejectDraw(Assembly);return;}}
-  if(a.topology!=Topology::Triangles||a.vertices.empty()||a.vertex_count>512){RejectDraw(TopologyLimit);return;}
-  {PathTimer timer(vertex_us);verts.resize(a.vertex_count);unsigned nr=__builtin_popcount(unsigned(a.regs));for(unsigned k=0;k<a.vertex_count;k++){std::array<V4,16> in{};for(auto& v:in)v={0,0,0,1};in[3]={1,1,1,1};unsigned j=0;for(unsigned r=0;r<16;r++)if(a.regs&(1u<<r)){memcpy(in[r].data(),&a.vertices[(size_t(k)*nr+j++)*4],16);}V4 p,t,c;if(a.pretransformed){p=in[0];t=in[9];c=in[3];}else if(s.vs_handle&1){if(!vertex_program(s,in,p,t,c)){RejectDraw(VertexProgram);return;}}else{RejectDraw(VertexLayout);return;}if(!std::isfinite(p[0])||!std::isfinite(p[1])||std::abs(p[0])>8192||std::abs(p[1])>8192){RejectDraw(VertexRange);return;}verts[k]={p[0],p[1],t[0],t[1],c};}}
+  if(a.topology!=Topology::Triangles||a.vertices.empty()||a.vertex_count>65535){RejectDraw(TopologyLimit);return;}
+  {PathTimer timer(vertex_us);verts.resize(a.vertex_count);unsigned nr=__builtin_popcount(unsigned(a.regs));if(!nr||a.vertices.size()!=size_t(a.vertex_count)*nr*4){RejectDraw(VertexLayout);return;}for(unsigned k=0;k<a.vertex_count;k++){std::array<V4,16> in{};for(auto& v:in)v={0,0,0,1};in[3]={1,1,1,1};unsigned j=0;for(unsigned r=0;r<16;r++)if(a.regs&(1u<<r)){memcpy(in[r].data(),&a.vertices[(size_t(k)*nr+j++)*4],16);}V4 p,t,c;if(a.pretransformed){p=in[0];t=in[9];c=in[3];}else if(s.vs_handle&1){if(!vertex_program(s,in,p,t,c)){RejectDraw(VertexProgram);return;}}else{RejectDraw(VertexLayout);return;}if(!std::isfinite(p[0])||!std::isfinite(p[1])||std::abs(p[0])>8192||std::abs(p[1])>8192){RejectDraw(VertexRange);return;}verts[k]={p[0],p[1],t[0],t[1],c};}}
   bool solid=!s.textures[0]&&!s.textures[1]&&!s.textures[2]&&!s.textures[3];SolidCombiner comb(s);DrawBlend blend(s);
   if(solid)LOG_FIRST(12,"[solid_combiner] ps=%08x count=%08x final=%08x/%08x blend=%u src=%x dst=%x mask=%08x",s.ps?s.ps->handle:0,s.ps?s.ps->def[53]:0,s.ps?s.ps->def[8]:0,s.ps?s.ps->def[9]:0,unsigned(blend.enabled),blend.src,blend.dst,blend.mask);
   bool handled=false;
