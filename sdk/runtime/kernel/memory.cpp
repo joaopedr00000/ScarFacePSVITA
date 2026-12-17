@@ -8,7 +8,11 @@
 
 #include "core/log.h"
 
-#ifdef _WIN32
+#ifdef SCARFACE_SEGMENTED_GUEST
+#include "../../../port/vita/guest_backing.h"
+#include "cpu/x86_context.h"
+#include "cpu/guest_access.h"
+#elif defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #elif defined(__SWITCH__)
@@ -27,6 +31,23 @@ static uint8_t* g_base = nullptr;
 static std::recursive_mutex g_lock;
 
 uint8_t* Base() { return g_base; }
+#ifdef SCARFACE_SEGMENTED_GUEST
+static std::unique_ptr<scarface::vita::Backing> backing;
+static constexpr uint32_t kUserLimit=kUserLow+scarface::vita::kUserBytes;
+static constexpr uint32_t kSystemLimit=scarface::vita::kSystemBytes;
+static constexpr uint32_t kStackLimit=scarface::vita::kStackBytes;
+#else
+static constexpr uint32_t kUserLimit=kUserHigh;
+static constexpr uint32_t kSystemLimit=kSystemSize;
+static constexpr uint32_t kStackLimit=kStackSize;
+#endif
+static uint8_t* Ptr(uint32_t a,size_t n){
+#ifdef SCARFACE_SEGMENTED_GUEST
+    return scarface::guest::Span(g_base,a,n);
+#else
+    return g_base+a;
+#endif
+}
 
 // physical memory shows at 0x80000000 and again at 0xF0000000 (write combined view)
 static bool InPhysical(uint32_t va) {
@@ -35,6 +56,14 @@ static bool InPhysical(uint32_t va) {
 }
 
 bool Init() {
+#ifdef SCARFACE_SEGMENTED_GUEST
+    if(g_base)return true;
+    auto b=std::make_unique<scarface::vita::Backing>();
+    if(!b->init()){LOGE("[RAM-bound][segmented=on][DMR=unknown] guest backing allocation failed");return false;}
+    g_base=b->base();backing=std::move(b);
+    LOGI("[segmented=on][guest_backing=192MiB][DMR=unknown] Xbox address map ready");
+    return true;
+#else
     const uint64_t size = 1ull << 32;
 #ifdef _WIN32
     HANDLE ram = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, kPhysicalSize, nullptr);
@@ -101,17 +130,25 @@ bool Init() {
     }
     LOGI("memory: guest space at %p", static_cast<void*>(g_base));
     return true;
+#endif
 }
 
 // page commit map, one byte per 4 KB page
 static std::vector<uint8_t> g_committed(0x100000, 0);
 
 bool Commit(uint32_t va, uint32_t size) {
-    if (!size || InPhysical(va)) return true;
+    if (!size) return true;
+    if(uint64_t(va)+size>0x100000000ull)return false;
+    if(InPhysical(va))return uint64_t(va)+size<=(va>=kWriteCombineBase?uint64_t(kWriteCombineBase):uint64_t(kContiguousBase))+kPhysicalSize;
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-#ifdef _WIN32
+#ifdef SCARFACE_SEGMENTED_GUEST
+    if(!backing||!backing->commit(first,end,g_committed)){
+        LOGE("[RAM-bound][segmented=on] guest commit %08X+%X outside budget or allocation failed",first,size);
+        return false;
+    }
+#elif defined(_WIN32)
     if (!VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE)) {
         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
         return false;
@@ -138,12 +175,17 @@ bool Commit(uint32_t va, uint32_t size) {
 }
 
 void Decommit(uint32_t va, uint32_t size) {
-    if (InPhysical(va)) return;
+    if (!size || InPhysical(va) || uint64_t(va)+size>0x100000000ull) return;
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+#ifdef SCARFACE_SEGMENTED_GUEST
+    if(backing)backing->decommit(first,end,g_committed);
+#endif
     for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 0;
-#ifdef _WIN32
+#ifdef SCARFACE_SEGMENTED_GUEST
+    // Logical decommit only; arena storage stays stable until process exit.
+#elif defined(_WIN32)
     VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
 #elif defined(__SWITCH__)
     port::DecommitGuest(first, uint32_t(end - first));
@@ -170,7 +212,7 @@ void Decommit(uint32_t va, uint32_t size) {
 #endif
 }
 
-bool IsCommitted(uint32_t va) { return InPhysical(va) || g_committed[va >> 12] != 0; }
+bool IsCommitted(uint32_t va) { std::lock_guard<std::recursive_mutex> lock(g_lock); return InPhysical(va) || g_committed[va >> 12] != 0; }
 
 // first fit allocator over a guest range
 class Ranges {
@@ -286,21 +328,22 @@ static void EnsureRanges() {
     if (g_ranges_ready) return;
     g_ranges_ready = true;
     g_contig.Init(kContiguousBase + kKernelDataSize, kPhysicalSize - kKernelDataSize);
-    g_system.Init(kSystemBase, kSystemSize);
-    g_stacks.Init(kStackBase, kStackSize);
-    g_user.Init(kUserLow, kUserHigh - kUserLow);
+    g_system.Init(kSystemBase, kSystemLimit);
+    g_stacks.Init(kStackBase, kStackLimit);
+    g_user.Init(kUserLow, kUserLimit - kUserLow);
     Commit(kKernelDataBase, kKernelDataSize);
 }
 
-void ReserveImage(uint32_t base, uint32_t size) {
+bool ReserveImage(uint32_t base, uint32_t size) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     EnsureRanges();
     uint32_t b = base & ~0xFFFFu;
     uint32_t e = (base + size + 0xFFFF) & ~0xFFFFu;
+    if(e<=b||!g_user.IsFree(b,e-b)||!Commit(b,e-b))return false;
     g_user.Remove(b, e - b);
     Reservation r{e - b, 4, std::vector<uint8_t>((e - b) / kPage, 1)};  // 4 is PAGE_READWRITE
     g_reserved[b] = std::move(r);
-    Commit(b, e - b);
+    return true;
 }
 
 static Reservation* FindReservation(uint32_t addr, uint32_t* start) {
@@ -328,7 +371,7 @@ uint32_t AllocateVirtual(uint32_t& base, uint32_t& size, uint32_t type, uint32_t
             if (!g_user.IsFree(a, sz)) return 0xC0000018;  // STATUS_CONFLICTING_ADDRESSES
             g_user.Remove(a, sz);
         } else {
-            a = g_user.Alloc(sz, 0x10000, kUserLow, kUserHigh - 1, type & kMemTopDown);
+            a = g_user.Alloc(sz, 0x10000, kUserLow, kUserLimit - 1, type & kMemTopDown);
             if (!a) return 0xC0000017;  // STATUS_NO_MEMORY
             g_user.Forget(a);
         }
@@ -343,7 +386,10 @@ uint32_t AllocateVirtual(uint32_t& base, uint32_t& size, uint32_t type, uint32_t
         uint32_t first = base & ~(kPage - 1);
         uint32_t end = (base + size + kPage - 1) & ~(kPage - 1);
         if (end > start + r->size) return 0xC0000018;  // STATUS_CONFLICTING_ADDRESSES
-        Commit(first, end - first);
+        if(!Commit(first, end - first)){
+            if(reserve){auto sz=r->size;g_reserved.erase(start);g_user.Release(start,sz);}
+            return 0xC0000017;
+        }
         for (uint32_t p = first; p < end; p += kPage) r->commit[(p - start) / kPage] = 1;
         base = first;
         size = end - first;
@@ -417,8 +463,8 @@ uint32_t AllocContiguous(uint32_t size, uint32_t lowest, uint32_t highest, uint3
              (unsigned long long)(g_contig.Used() >> 10));
         return 0;
     }
-    Commit(a, size);
-    std::memset(g_base + a, 0, size);
+    if(!Commit(a,size)){g_contig.Free(a);return 0;}
+    std::memset(Ptr(a,size), 0, size);
     return a;
 }
 
@@ -433,10 +479,10 @@ uint32_t AllocSystem(uint32_t size, uint32_t align) {
     EnsureRanges();
     size = (size + 15) & ~15u;
     if (!size) size = 16;
-    uint32_t a = g_system.Alloc(size, std::max<uint32_t>(align, 16), kSystemBase, kSystemBase + kSystemSize - 1, false);
+    uint32_t a = g_system.Alloc(size, std::max<uint32_t>(align, 16), kSystemBase, kSystemBase + kSystemLimit - 1, false);
     if (!a) return 0;
-    Commit(a, size);
-    std::memset(g_base + a, 0, size);
+    if(!Commit(a,size)){g_system.Free(a);return 0;}
+    std::memset(Ptr(a,size), 0, size);
     return a;
 }
 
@@ -450,9 +496,9 @@ uint32_t AllocStack(uint32_t size) {
     EnsureRanges();
     size = (size + 0xFFFF) & ~0xFFFFu;
     // one uncommitted guard page below the stack
-    uint32_t a = g_stacks.Alloc(size + 0x10000, 0x10000, kStackBase, kStackBase + kStackSize - 1, false);
+    uint32_t a = g_stacks.Alloc(size + 0x10000, 0x10000, kStackBase, kStackBase + kStackLimit - 1, false);
     if (!a) return 0;
-    Commit(a + 0x10000, size);
+    if(!Commit(a + 0x10000,size)){g_stacks.Free(a);return 0;}
     g_stack_tops[a + 0x10000 + size] = a;
     return a + 0x10000 + size;
 }

@@ -1,0 +1,12 @@
+# Scarface Vita approved hardware target (not measured)
+fps_limit = 30
+output_width = 960
+output_height = 544
+experimental_60fps = false
+cpu_target_mhz = 500
+gpu_target_mhz = 222
+ram_limit_mib = 381
+vmem_limit_mib = 112
+guest_backing_mib = 192
+audio_budget_us = 1000
+# Clocks and plugins must be configured on physical Vita by owner.

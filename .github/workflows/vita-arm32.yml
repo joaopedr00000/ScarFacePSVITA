@@ -4,6 +4,7 @@ on:
     paths:
       - 'port/vita/**'
       - 'sdk/runtime/cpu/fiber*'
+      - 'sdk/runtime/kernel/**'
       - 'sdk/runtime/cpu/x86_ops.h'
       - 'sdk/runtime/cpu/guest_access.*'
       - 'sdk/runtime/cpu/guest_abi_view.h'
@@ -36,6 +37,11 @@ jobs:
           arm-linux-gnueabihf-g++ -std=c++17 -O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -DSCARFACE_SEGMENTED_GUEST -I sdk/runtime port/vita/guest_abi_probe.cpp sdk/runtime/cpu/guest_access.cpp -o /tmp/guest-abi
           qemu-arm -cpu cortex-a9 -L /usr/arm-linux-gnueabihf /tmp/guest-abi | tee /tmp/guest-abi.log
           grep -qx GUEST_ABI=PASS /tmp/guest-abi.log
+      - name: Run original Xbox kernel allocator with segmented backing on ARM32
+        run: |
+          arm-linux-gnueabihf-g++ -std=c++17 -O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -pthread -DSCARFACE_SEGMENTED_GUEST -I sdk/runtime port/vita/kernel_probe.cpp sdk/runtime/kernel/memory.cpp sdk/runtime/cpu/guest_access.cpp -o /tmp/kernel-probe
+          qemu-arm -cpu cortex-a9 -L /usr/arm-linux-gnueabihf /tmp/kernel-probe | tee /tmp/kernel.log
+          grep -q '^KERNEL_MEMORY=PASS ' /tmp/kernel.log
   vitasdk:
     runs-on: ubuntu-24.04
     container: vitasdk/vitasdk:2026.08

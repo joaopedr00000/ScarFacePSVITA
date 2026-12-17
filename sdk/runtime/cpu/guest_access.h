@@ -10,9 +10,9 @@ bool SlowWrite(uint8_t* base,uint32_t va,const void* src,size_t n);
 inline uint8_t* PageSpan(uint8_t* base,uint32_t va,size_t n) {
     const uint32_t offset=va&4095u;
     if(!n||n>4096u-offset)return nullptr;
-    auto* leaf=GetView(base).leaves[va>>22];
+    auto* leaf=__atomic_load_n(&GetView(base).leaves[va>>22],__ATOMIC_ACQUIRE);
     if(!leaf)return nullptr;
-    auto* page=leaf[(va>>12)&1023];
+    auto* page=__atomic_load_n(&leaf[(va>>12)&1023],__ATOMIC_ACQUIRE);
     return page?page+offset:nullptr;
 }
 inline uint8_t* TrySpan(uint8_t* base,uint32_t va,size_t n) {

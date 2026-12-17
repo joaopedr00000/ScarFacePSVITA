@@ -55,6 +55,18 @@ enum : uint32_t {
 
 extern uint8_t* g_base;
 
+#ifdef SCARFACE_SEGMENTED_GUEST
+template <typename T> inline T& G(uint32_t va) {
+    return *reinterpret_cast<T*>(scarface::guest::Span(g_base,va,sizeof(T)));
+}
+inline uint32_t R32(uint32_t va){return scarface::guest::Load<uint32_t>(g_base,va);}
+inline uint16_t R16(uint32_t va){return scarface::guest::Load<uint16_t>(g_base,va);}
+inline uint64_t R64(uint32_t va){return scarface::guest::Load<uint64_t>(g_base,va);}
+inline void W32(uint32_t va,uint32_t v){scarface::guest::Store(g_base,va,v);}
+inline void W16(uint32_t va,uint16_t v){scarface::guest::Store(g_base,va,v);}
+inline void W64(uint32_t va,uint64_t v){scarface::guest::Store(g_base,va,v);}
+inline void* HostPtr(uint32_t va,size_t n=1){return scarface::guest::Span(g_base,va,n);}
+#else
 template <typename T>
 inline T& G(uint32_t va) {
     return *reinterpret_cast<T*>(g_base + va);
@@ -77,7 +89,8 @@ inline uint64_t R64(uint32_t va) {
     return v;
 }
 inline void W64(uint32_t va, uint64_t v) { std::memcpy(g_base + va, &v, 8); }
-inline void* HostPtr(uint32_t va) { return g_base + va; }
+inline void* HostPtr(uint32_t va,size_t n=1) { (void)n;return g_base + va; }
+#endif
 
 // ANSI_STRING / OBJECT_STRING: USHORT Length, USHORT MaximumLength, PCHAR Buffer
 std::string ReadAnsiString(uint32_t str);

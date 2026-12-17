@@ -5,10 +5,12 @@
 #include <new>
 #include <cstring>
 #include <algorithm>
+#include <vector>
 #include "../../sdk/runtime/cpu/guest_abi_view.h"
 namespace scarface::vita {
 // 4GB logical addresses without reserving 4GB of host VA.
-// Mapping changes only at quiescent points; host backing is owned by the caller.
+// Writers are serialized by the allocator; page pointers are published atomically.
+// Callers must keep allocations alive while accessing them; backing remains stable.
 // Two levels: 4 KiB root on ARM32; one 4 KiB leaf per populated 4 MiB guest window.
 class GuestMap {
     static constexpr uint32_t page=4096, slots=1024;
@@ -20,25 +22,33 @@ class GuestMap {
             uint64_t(va)+bytes<=0x100000000ull;
     }
     uint8_t* at(uint32_t va) const {
-        const auto& leaf=root[va>>22];
-        return leaf?leaf->p[(va>>12)&1023]:nullptr;
+        auto* leaf=__atomic_load_n(&view.leaves[va>>22],__ATOMIC_ACQUIRE);
+        return leaf?__atomic_load_n(&leaf[(va>>12)&1023],__ATOMIC_ACQUIRE):nullptr;
     }
 public:
     GuestMap(){view.owner=this;}
     GuestMap(const GuestMap&)=delete;
     GuestMap& operator=(const GuestMap&)=delete;
     uint8_t* abi_base(){return reinterpret_cast<uint8_t*>(&view);}
+    bool prepare(uint32_t va,uint32_t bytes){
+        if(!range(va,bytes))return false;
+        const uint32_t last=uint32_t(uint64_t(va)+bytes-1)>>22;
+        for(uint32_t i=va>>22;i<=last;++i){
+            auto& leaf=root[i];
+            if(!leaf){leaf.reset(new(std::nothrow) Leaf);if(!leaf)return false;__atomic_store_n(&view.leaves[i],leaf->p,__ATOMIC_RELEASE);}
+        }
+        return true;
+    }
     bool map(uint32_t va,uint8_t* data,uint32_t bytes) {
-        if(!range(va,bytes)||!data)return false;
+        if(!data||!prepare(va,bytes))return false;
         for(uint64_t off=0;off<bytes;off+=page) {
             const auto a=uint32_t(uint64_t(va)+off);
             if(at(a))return false;
-            auto& leaf=root[a>>22];
-            if(!leaf) {leaf.reset(new(std::nothrow) Leaf);if(!leaf)return false;view.leaves[a>>22]=leaf->p;}
+
         }
         for(uint64_t off=0;off<bytes;off+=page) {
             const auto a=uint32_t(uint64_t(va)+off);
-            root[a>>22]->p[(a>>12)&1023]=data+size_t(off);
+            __atomic_store_n(&root[a>>22]->p[(a>>12)&1023],data+size_t(off),__ATOMIC_RELEASE);
         }
         return true;
     }
@@ -47,7 +57,7 @@ public:
         for(uint64_t off=0;off<bytes;off+=page)if(!at(uint32_t(uint64_t(va)+off)))return false;
         for(uint64_t off=0;off<bytes;off+=page) {
             auto a=uint32_t(uint64_t(va)+off);
-            root[a>>22]->p[(a>>12)&1023]=nullptr;
+            __atomic_store_n(&root[a>>22]->p[(a>>12)&1023],static_cast<uint8_t*>(nullptr),__ATOMIC_RELEASE);
         }
         return true;
     }
