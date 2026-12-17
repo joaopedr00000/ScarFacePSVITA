@@ -83,7 +83,7 @@ struct SolidCombiner {
  static float Sat(float v){return std::clamp(v,0.f,1.f);}
  static float InputMap(float x,unsigned m){switch(m){case 0:return std::max(x,0.f);case 0x20:return 1-Sat(x);case 0x40:return 2*std::max(x,0.f)-1;case 0x60:return 1-2*std::max(x,0.f);case 0x80:return std::max(x,0.f)-.5f;case 0xa0:return .5f-std::max(x,0.f);case 0xc0:return x;default:return -x;}}
  static float OutputMap(float x,unsigned m){switch(m){case 8:x-=.5f;break;case 16:x*=2;break;case 24:x=(x-.5f)*2;break;case 32:x*=4;break;case 48:x*=.5f;break;}return std::clamp(x,-1.f,1.f);}
- V4 Run(V4 color)const{for(auto& c:color)c=Sat(c);if(!s.ps)return color;const uint32_t* d=s.ps->def;scarface::nv2a::CombinerRegs r{};r[4]=color;r[5]={0,0,0,1};r[3]=Color(s.rs[kRsFogColor]);r[3][3]=0;r[12][3]=1;for(int i=8;i<12;++i)r[i][3]=1;
+ V4 Run(V4 color)const{for(auto& c:color)c=Sat(c);if(!s.ps)return color;const uint32_t* d=s.ps->def;scarface::nv2a::CombinerRegs r{};r[4]=color;r[5]={0,0,0,1};r[3]=Color(s.rs[kRsFogColor]);r[3][3]=s.rs[kRsFogEnable]?0.f:1.f;r[12][3]=1;for(int i=8;i<12;++i)r[i][3]=1;
  auto in=[&](unsigned token,int j,bool alpha){unsigned reg=token&15;int c=alpha?((token&16)?3:2):((token&16)?3:j);return InputMap(r[reg][c],token&0xe0);};
  for(unsigned j=0;j<std::min(d[53]&255u,8u);++j){r[1]=constants[(d[53]&0x1000)?j*2:0];r[2]=constants[(d[53]&0x10000)?j*2+1:1];scarface::nv2a::CombinerStagePair(r,d[34+j],d[45+j],d[j],d[26+j],(d[53]&0x100)!=0);}
  if(!d[8]&&!d[9])return r[12];r[1]=constants[16];r[2]=constants[17];unsigned fl=d[9]&255;for(int j=0;j<3;++j){r[14][j]=((fl&64)?1-r[5][j]:r[5][j])+((fl&32)?1-r[12][j]:r[12][j]);if(fl&128)r[14][j]=Sat(r[14][j]);r[15][j]=in(d[9]>>24,j,false)*in(d[9]>>16,j,false);}V4 out{};for(int j=0;j<3;++j){float a=in(d[8]>>24,j,false);out[j]=in(d[8],j,false)+a*in(d[8]>>16,j,false)+(1-a)*in(d[8]>>8,j,false);}out[3]=in(d[9]>>8,3,true);return out;
@@ -212,6 +212,7 @@ public:
 };
 class RefBackend final:public Backend{
  SceUID fbmem=-1;uint32_t* fb=nullptr;unsigned slot=0;uint64_t draws=0,skips=0,clears=0,shown=0;unsigned bestBright=0;
+ uint64_t visible_samples=0,visibility_reports=0; bool count_visibility=false;
  uint64_t rects=0,lastReport=0,lastShownTime=0,lastDraws=0,lastSkips=0,lastClears=0,lastReadOps=0,lastReadBytes=0,lastSmallReads=0,lastReadUs=0,lastLockUs=0; scarface::profile::FrameWindow frameWindow;
  // Render-thread-only interval counters: every draw has exactly one terminal outcome.
  enum Reject { CountLimit, Target, TextureInput, Assembly, TopologyLimit, VertexProgram, VertexLayout, VertexRange, RejectCount };
@@ -244,7 +245,7 @@ class RefBackend final:public Backend{
   if(h==Host::BC1||h==Host::BC2||h==Host::BC3){tex.resize(size_t(d.width)*d.height*4);if(h==Host::BC1)vk_tex::DecodeBC1ToRGBA8(src,tex.data(),d.width,d.height);else if(h==Host::BC2)vk_tex::DecodeBC2ToRGBA8(src,tex.data(),d.width,d.height);else vk_tex::DecodeBC3ToRGBA8(src,tex.data(),d.width,d.height);size_t j=0;for(;j+32<=tex.size();j+=32){auto px=vld4_u8(tex.data()+j);std::swap(px.val[0],px.val[2]);vst4_u8(tex.data()+j,px);}for(;j<tex.size();j+=4)std::swap(tex[j],tex[j+2]);}
   else{uint32_t pitch=0;const uint32_t* palette=nullptr;if(d.format==0x0b)return false;DecodeLevel(d,0,0,src,palette,tex,pitch);}if(tex.size()<decoded_size)return false;if(eligible){tex_snapshot.assign(src,src+raw_size);tex_key=d;tex_valid=true;}return true;}
  bool Flat(Image& dst,const DrawBlend& blend,const SolidCombiner& comb){
-    if(blend.test||blend.mask!=0x01010101||a.indices.size()!=6||verts.empty())return false;
+    if(count_visibility||blend.test||blend.mask!=0x01010101||a.indices.size()!=6||verts.empty())return false;
     if(blend.enabled&&(blend.src!=0x302||blend.dst!=0x303||blend.op!=0x8006))return false;
     scarface::Bounds box;
     if(!box.measure(verts,a.indices)||!box.rectangle(verts,a.indices))return false;
@@ -285,8 +286,8 @@ class RefBackend final:public Backend{
  }
  void Triangle(Image& dst,const TextureDesc& td,const Vertex& A,const Vertex& B,const Vertex& C,const DrawBlend& blend,const SolidCombiner& comb,bool solid){float area=edge(A,B,C.x,C.y);if(!std::isfinite(area)||std::abs(area)<1e-6f)return;
   int x0=std::max(0,int(std::floor(std::min({A.x,B.x,C.x})))),y0=std::max(0,int(std::floor(std::min({A.y,B.y,C.y}))));int x1=std::min(int(dst.d.width)-1,int(std::ceil(std::max({A.x,B.x,C.x})))),y1=std::min(int(dst.d.height)-1,int(std::ceil(std::max({A.y,B.y,C.y}))));
-  const bool flat=solid&&A.c==B.c&&A.c==C.c;const V4 flatColor=flat?comb.Run(A.c):V4{};float inv=1.f/area;pool.Run(y0,y1+1,[&](int lo,int hi){for(int y=lo;y<hi;y++){auto* out=row(dst,y);for(int x=x0;x<=x1;x++){float u=edge(B,C,x+.5f,y+.5f)*inv,v=edge(C,A,x+.5f,y+.5f)*inv,w=1-u-v;if(u<0||v<0||w<0)continue;float tx=A.u*u+B.u*v+C.u*w,ty=A.v*u+B.v*v+C.v*w;if(td.linear){tx/=td.width;ty/=td.height;}if(!std::isfinite(tx)||!std::isfinite(ty))continue;unsigned ix=unsigned(std::clamp(tx,0.f,0.999999f)*td.width),iy=unsigned(std::clamp(ty,0.f,0.999999f)*td.height);const uint8_t* px=&tex[(size_t(iy)*td.width+ix)*4];
-  V4 color;if(solid){if(flat)color=flatColor;else{V4 vc;for(int j=0;j<4;++j)vc[j]=A.c[j]*u+B.c[j]*v+C.c[j]*w;color=comb.Run(vc);}}else{color={px[2]/255.f,px[1]/255.f,px[0]/255.f,px[3]/255.f};}out[x]=blend.Apply(color,out[x]);}}});
+  const bool flat=solid&&A.c==B.c&&A.c==C.c;const V4 flatColor=flat?comb.Run(A.c):V4{};float inv=1.f/area;std::atomic<uint64_t> samples{0};pool.Run(y0,y1+1,[&](int lo,int hi){uint64_t local=0;for(int y=lo;y<hi;y++){auto* out=row(dst,y);for(int x=x0;x<=x1;x++){float u=edge(B,C,x+.5f,y+.5f)*inv,v=edge(C,A,x+.5f,y+.5f)*inv,w=1-u-v;if(u<0||v<0||w<0)continue;float tx=A.u*u+B.u*v+C.u*w,ty=A.v*u+B.v*v+C.v*w;if(td.linear){tx/=td.width;ty/=td.height;}if(!std::isfinite(tx)||!std::isfinite(ty))continue;unsigned ix=unsigned(std::clamp(tx,0.f,0.999999f)*td.width),iy=unsigned(std::clamp(ty,0.f,0.999999f)*td.height);const uint8_t* px=&tex[(size_t(iy)*td.width+ix)*4];
+  V4 color;if(solid){if(flat)color=flatColor;else{V4 vc;for(int j=0;j<4;++j)vc[j]=A.c[j]*u+B.c[j]*v+C.c[j]*w;color=comb.Run(vc);}}else{color={px[2]/255.f,px[1]/255.f,px[0]/255.f,px[3]/255.f};}if(count_visibility&&blend.Pass(byte(color[3])))++local;out[x]=blend.Apply(color,out[x]);}}if(local)samples.fetch_add(local,std::memory_order_relaxed);});if(count_visibility)visible_samples+=samples.load(std::memory_order_relaxed);
  }
 public:
  ~RefBackend()override{native.FlushPending();if(fbmem>=0)sceKernelFreeMemBlock(fbmem);}
@@ -301,13 +302,16 @@ public:
   {PathTimer t(assembly_us);if(!Assemble(s,prim,start,count,ip,a)){RejectDraw(Assembly);return;}}
   if(a.topology!=Topology::Triangles||a.vertices.empty()||a.vertex_count>65535){RejectDraw(TopologyLimit);return;}
   {PathTimer timer(vertex_us);verts.resize(a.vertex_count);unsigned nr=__builtin_popcount(unsigned(a.regs));if(!nr||a.vertices.size()!=size_t(a.vertex_count)*nr*4){RejectDraw(VertexLayout);return;}for(unsigned k=0;k<a.vertex_count;k++){std::array<V4,16> in{};for(auto& v:in)v={0,0,0,1};in[3]={1,1,1,1};unsigned j=0;for(unsigned r=0;r<16;r++)if(a.regs&(1u<<r)){memcpy(in[r].data(),&a.vertices[(size_t(k)*nr+j++)*4],16);}V4 p,t,c;if(a.pretransformed){p=in[0];t=in[9];c=in[3];}else if(s.vs_handle&1){if(!vertex_program(s,in,p,t,c)){RejectDraw(VertexProgram);return;}}else{RejectDraw(VertexLayout);return;}if(!std::isfinite(p[0])||!std::isfinite(p[1])||std::abs(p[0])>8192||std::abs(p[1])>8192){RejectDraw(VertexRange);return;}verts[k]={p[0],p[1],t[0],t[1],c};}}
+  count_visibility=s.simple[kMCountEnable/4]!=0;
   bool solid=!s.textures[0]&&!s.textures[1]&&!s.textures[2]&&!s.textures[3];SolidCombiner comb(s);DrawBlend blend(s);
   if(solid)LOG_FIRST(12,"[solid_combiner] ps=%08x count=%08x final=%08x/%08x blend=%u src=%x dst=%x mask=%08x",s.ps?s.ps->handle:0,s.ps?s.ps->def[53]:0,s.ps?s.ps->def[8]:0,s.ps?s.ps->def[9]:0,unsigned(blend.enabled),blend.src,blend.dst,blend.mask);
   bool handled=false;
   if(solid&&!native.Pending()){PathTimer t(flat_us);handled=Flat(dst,blend,comb);}
   if(handled)++window_flat;
   else{
-    {PathTimer t(native_us);handled=native.Draw(dst,td,tex,verts,a,blend,comb,solid);}
+    #ifndef SCARFACE_VIRTUAL_CPU_RASTER
+    if(!count_visibility){PathTimer t(native_us);handled=native.Draw(dst,td,tex,verts,a,blend,comb,solid);}
+#endif
     if(handled)++window_gpu;
     else{native.FlushPending();++window_tri;PathTimer t(triangle_us);for(size_t j=0;j+2<a.indices.size();j+=3){unsigned x=a.indices[j],y=a.indices[j+1],z=a.indices[j+2];if(x<verts.size()&&y<verts.size()&&z<verts.size())Triangle(dst,td,verts[x],verts[y],verts[z],blend,comb,solid);}}
   }
@@ -330,6 +334,17 @@ public:
  if(lastReport&&now>lastReport)LOGR("[perf] frame=%llu fps_x100=%u flat_rects=%llu",(unsigned long long)f,unsigned((f==30?29ull:30ull)*100000000ull/(now-lastReport)),(unsigned long long)rects);
  lastReport=now;pool.Report();native.Report();ReportPaths(f);}if(f==1||f%30==0)LOGR("[display] frame=%llu rc=%08X nonblack=%u draws=%llu skipped=%llu clears=%llu shown=%llu",(unsigned long long)f,unsigned(rc),nonblack,(unsigned long long)draws,(unsigned long long)skips,(unsigned long long)clears,(unsigned long long)shown);
  if(rc>=0&&bright>bestBright+500){bestBright=bright;FILE* fp=fopen("ux0:data/ScarfaceVita/logs/b020-frame.rgba","wb");if(fp){fwrite(p,4,W*H,fp);fclose(fp);LOGR("[display] captured actual framebuffer with %u bright pixels",bright);}}
+ }
+ // Approximate coverage until depth/stencil are implemented; never leave the report pending.
+ void ClearReport()override{visible_samples=0;}
+ void GetReport(uint32_t report)override{
+  native.FlushPending();
+  if(!checked(report,16)){LOG_FIRST(16,"[visibility] invalid report=%08x",report);return;}
+  kernel::W32(report,uint32_t(shown));kernel::W32(report+4,0);
+  kernel::W32(report+8,uint32_t(std::min<uint64_t>(visible_samples,0xffffffffull)));
+  std::atomic_thread_fence(std::memory_order_release);kernel::W32(report+12,0);
+  LOG_FIRST(24,"[visibility] report=%08x covered_samples=%llu depth_approx=1",report,(unsigned long long)visible_samples);
+  ++visibility_reports;visible_samples=0;
  }
  void Sync(uint32_t,uint32_t)override{native.FlushPending();}
  void SyncLate(uint32_t)override{native.FlushPending();}

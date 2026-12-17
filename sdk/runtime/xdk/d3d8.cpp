@@ -548,6 +548,9 @@ HLE_STDCALL(D3D_SetFence, 1) {
             }
         }
     }
+#ifdef __vita__
+    if(a[0]==0 && g_backend){Walk(Dev(kDevPush));g_backend->Flush();g_backend->PollReports();}
+#endif
     return g_backend ? g_backend->Fence() : 0;
 }
 HLE_STDCALL(D3D_KickOffAndWaitForIdle, 0) {

@@ -15,7 +15,7 @@ std::filesystem::path g_exe_dir = std::filesystem::path("ux0:data/ScarfaceVita")
 void SetExeDir(const std::filesystem::path& dir) { g_exe_dir = dir; }
 
 Settings& Get() {
-    static Settings s=[] {Settings v;v.width=960;v.height=544;v.fps_cap=30;v.vsync=true;v.launcher=false;v.custom_textures=false;v.experimental_60fps=false;return v;}();
+    static Settings s=[] {Settings v;v.width=960;v.height=544;v.fps_cap=30;v.skip_intro=true;v.vsync=true;v.launcher=false;v.custom_textures=false;v.experimental_60fps=false;return v;}();
     return s;
 }
 
