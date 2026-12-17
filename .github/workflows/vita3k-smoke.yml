@@ -28,7 +28,7 @@ jobs:
       - name: Install Linux display dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth imagemagick libgl1 libegl1 libgl1-mesa-dri mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libasound2t64 libpulse0 libdbus-1-3 libnss3
+          sudo apt-get install -y xvfb xauth imagemagick libgl1 libegl1 libgl1-mesa-dri mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libasound2t64 libpulse0 libdbus-1-3 libnss3 vulkan-tools mesa-utils
       - name: Fetch official Vita3K AppImage
         run: |
           mkdir -p evidence
@@ -46,6 +46,11 @@ jobs:
           chmod 700 "$XDG_RUNTIME_DIR"
           export SDL_AUDIODRIVER=dummy QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1
           export EMU=/tmp/squashfs-root/AppRun
+          export SDL_VIDEODRIVER=x11
+          export VK_ICD_FILENAMES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -s "$VK_ICD_FILENAMES" || exit 1
+          mkdir -p "$XDG_DATA_HOME/Vita3K/Vita3K/ux0/user"
+          vulkaninfo --summary > evidence/vulkaninfo.txt 2>&1 || true
           # No TLS bypass. The probes use HLE APIs, so direct SDL launch can be tried without firmware.
           if curl -fL --retry 1 --max-time 30 'https://dus01.psv.update.playstation.net/update/psv/image/2022_0209/rel_f2c7b12fe85496ec88a0391b514d6e3b/PSVUPDAT.PUP' -o /tmp/PSVUPDAT.PUP > evidence/firmware-download.txt 2>&1; then
             sha256sum /tmp/PSVUPDAT.PUP > evidence/firmware-sha256.txt
@@ -61,14 +66,15 @@ jobs:
             for name in Fiber Runtime GuestAbi Kernel; do
               vpk="$PWD/probes/ScarfaceVita-${name}Probe.vpk"
               test -s "$vpk" || { echo "missing $vpk"; continue; }
-              timeout 15s "$EMU" --frontend sdl -B OpenGL "$vpk" > "evidence/$name.stdout.txt" 2>&1 &
+              timeout 20s "$EMU" --frontend sdl -B Vulkan "$vpk" > "evidence/$name.stdout.txt" 2>&1 &
               pid=$!
               sleep 2
               import -window root "evidence/$name-desktop.png" 2>/dev/null || true
               wait "$pid"
               echo "$?" > "evidence/$name.exit.txt"
               cat "evidence/$name.stdout.txt"
-              find "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" /tmp/squashfs-root "$HOME/.local/share" -name vita3k.log -type f -exec cp {} "evidence/$name.vita3k.log" \\; 2>/dev/null || true
+              log=$(find "$XDG_CACHE_HOME" "$XDG_DATA_HOME" -name vita3k.log -type f -print -quit 2>/dev/null)
+              if test -n "$log"; then cp "$log" "evidence/$name.vita3k.log"; fi
             done
           '
           find "$PWD" /tmp/squashfs-root "$HOME/.local/share" -type f \( -name 'fiber-b001.log' -o -name 'runtime-b002.log' -o -name 'guest-abi-b003.log' -o -name 'kernel-b005.log' \) -print 2>/dev/null | sort -u | tee evidence/guest-log-paths.txt
