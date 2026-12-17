@@ -2,6 +2,9 @@
 #include "nv2a_ilu.h"
 #include "nv2a_combiner.h"
 #include "gxm_chunks.h"
+#ifdef SCARFACE_CAPTURE_SHADERS
+#include "shader_capture.h"
+#endif
 #include "core/vita_profile.h"
 // Initial correctness-oriented software backend for the title's screen-space draws.
 // Unsupported states are counted and skipped, not represented as completed 3D rendering.
@@ -301,6 +304,9 @@ public:
   {PathTimer t(texture_us);if(!Texture(s,td)){RejectDraw(TextureInput);return;}}
   {PathTimer t(assembly_us);if(!Assemble(s,prim,start,count,ip,a)){RejectDraw(Assembly);return;}}
   if(a.topology!=Topology::Triangles||a.vertices.empty()||a.vertex_count>65535){RejectDraw(TopologyLimit);return;}
+#ifdef SCARFACE_CAPTURE_SHADERS
+  scarface::capture::Draw(s,a,frames.load(),draws);
+#endif
   {PathTimer timer(vertex_us);verts.resize(a.vertex_count);unsigned nr=__builtin_popcount(unsigned(a.regs));if(!nr||a.vertices.size()!=size_t(a.vertex_count)*nr*4){RejectDraw(VertexLayout);return;}for(unsigned k=0;k<a.vertex_count;k++){std::array<V4,16> in{};for(auto& v:in)v={0,0,0,1};in[3]={1,1,1,1};unsigned j=0;for(unsigned r=0;r<16;r++)if(a.regs&(1u<<r)){memcpy(in[r].data(),&a.vertices[(size_t(k)*nr+j++)*4],16);}V4 p,t,c;if(a.pretransformed){p=in[0];t=in[9];c=in[3];}else if(s.vs_handle&1){if(!vertex_program(s,in,p,t,c)){RejectDraw(VertexProgram);return;}}else{RejectDraw(VertexLayout);return;}if(!std::isfinite(p[0])||!std::isfinite(p[1])||std::abs(p[0])>8192||std::abs(p[1])>8192){RejectDraw(VertexRange);return;}verts[k]={p[0],p[1],t[0],t[1],c};}}
   count_visibility=s.simple[kMCountEnable/4]!=0;
   bool solid=!s.textures[0]&&!s.textures[1]&&!s.textures[2]&&!s.textures[3];SolidCombiner comb(s);DrawBlend blend(s);

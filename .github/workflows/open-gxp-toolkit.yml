@@ -1,0 +1,36 @@
+name: Open GXP compiler toolkit (no game data)
+on:
+  push:
+    branches: ["diagnostics/renderer-path-audit"]
+    paths: [".github/workflows/open-gxp-toolkit.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tool:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout pinned MIT compiler
+        uses: actions/checkout@v4
+        with:
+          repository: frangarcj/open-shacccg
+          ref: 26da8ebc44717147d002c60d4a80cd6604aace7f
+          persist-credentials: false
+      - name: Install frontend libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y glslang-dev glslang-tools spirv-tools spirv-cross libspirv-cross-c-shared-dev
+      - name: Configure full compiler
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENSHACCG_ENABLE_GLSLANG=ON -DOPENSHACCG_ENABLE_SPIRV_TOOLS=ON -DOPENSHACCG_ENABLE_SPIRV_CROSS=ON
+      - name: Build and test compiler
+        run: cmake --build build --parallel 4 && ctest --test-dir build --output-on-failure
+      - name: Package public host tools only
+        run: |
+          mkdir -p toolkit/lib
+          cp build/openshacccg_compile toolkit/
+          cp LICENSE toolkit/
+          ldd build/openshacccg_compile
+          ldd build/openshacccg_compile | awk '/=> \/.*(spirv|glslang|SPIRV)/ {print $3}' | xargs -r -I{} cp -L {} toolkit/lib/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: open-gxp-host-toolkit
+          path: toolkit/
+          retention-days: 1
