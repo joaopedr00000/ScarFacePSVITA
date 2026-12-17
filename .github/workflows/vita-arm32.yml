@@ -1,0 +1,32 @@
+name: ScarfaceVita ARM32 runtime
+on:
+  push:
+    paths:
+      - 'port/vita/**'
+      - 'sdk/runtime/cpu/fiber*'
+      - '.github/workflows/vita-arm32.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  arm32:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y g++-arm-linux-gnueabihf qemu-user
+      - name: Cross-compile and execute original fiber self-test on ARMv7
+        run: |
+          arm-linux-gnueabihf-g++ -std=c++17 -O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -I sdk/runtime port/vita/fiber_probe.cpp sdk/runtime/cpu/fibers.cpp sdk/runtime/cpu/fiber_switch_arm32.S -o /tmp/fiber-probe
+          qemu-arm -cpu cortex-a9 -L /usr/arm-linux-gnueabihf /tmp/fiber-probe | tee /tmp/fiber.log
+          grep -qx FIBER=PASS /tmp/fiber.log
+  vitasdk:
+    runs-on: ubuntu-24.04
+    container: vitasdk/vitasdk:2026.08
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S port/vita -B build/vita -DCMAKE_BUILD_TYPE=Release && cmake --build build/vita -j2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScarfaceVita-FiberProbe-not-game
+          path: build/vita/ScarfaceVita-FiberProbe.vpk
+          if-no-files-found: error

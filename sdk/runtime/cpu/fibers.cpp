@@ -25,10 +25,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 #include <unordered_map>
 
 #ifndef _WIN32
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) || defined(__vita__)
 #include <malloc.h>  // memalign for the fiber stacks; Horizon has no mmap/mprotect (see InitFiberStack)
 #else
 #include <sys/mman.h>
@@ -117,12 +118,20 @@ FiberState* EnsureFiber(uint32_t desc, X86Context& ctx, uint8_t* base) {
 #else  // !_WIN32
 
 constexpr size_t kGuardSize = 64u << 10;  // covers both 4 KB and 16 KB Android page sizes
+#if defined(__vita__)
+// Initial bounded budget: measure stack high-water before gameplay tuning.
+constexpr size_t kFiberStack = 1u << 20;
+#else
 constexpr size_t kFiberStack = 8u << 20;
+#endif
 
 struct alignas(16) FiberCtx {
 #if defined(__aarch64__)
     uint64_t x19, x20, x21, x22, x23, x24, x25, x26, x27, x28, x29, x30;
     uint64_t sp, pad;
+    uint64_t d8, d9, d10, d11, d12, d13, d14, d15;
+#elif defined(__arm__)
+    uint32_t r4, r5, r6, r7, r8, r9, r10, r11, sp, lr, fpscr, pad;
     uint64_t d8, d9, d10, d11, d12, d13, d14, d15;
 #elif defined(__x86_64__)
     uint64_t rbx, rbp, r12, r13, r14, r15, rsp, rip;
@@ -147,6 +156,13 @@ static_assert(offsetof(FiberCtx, d10) == 0x80);
 static_assert(offsetof(FiberCtx, d12) == 0x90);
 static_assert(offsetof(FiberCtx, d14) == 0xA0);
 static_assert(sizeof(FiberCtx) == 0xB0);
+#elif defined(__arm__)
+static_assert(offsetof(FiberCtx, r4) == 0x00);
+static_assert(offsetof(FiberCtx, sp) == 0x20);
+static_assert(offsetof(FiberCtx, lr) == 0x24);
+static_assert(offsetof(FiberCtx, fpscr) == 0x28);
+static_assert(offsetof(FiberCtx, d8) == 0x30);
+static_assert(sizeof(FiberCtx) == 0x70);
 #elif defined(__x86_64__)
 static_assert(offsetof(FiberCtx, rbx) == 0x00);
 static_assert(offsetof(FiberCtx, rbp) == 0x08);
@@ -213,7 +229,7 @@ void FiberEntry(void* param) {
 }
 
 bool InitFiberStack(FiberState* s, void (*entry)(void*), void* arg) {
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) || defined(__vita__)
     // Horizon has no PROT_NONE reservations to carve a guarded stack from; the fiber stack is plain heap.
     size_t total = kFiberStack;
     void* mem = memalign(0x1000, total);
@@ -242,6 +258,14 @@ bool InitFiberStack(FiberState* s, void (*entry)(void*), void* arg) {
     s->fctx.x30 = reinterpret_cast<uint64_t>(&x86_fiber_trampoline);
     s->fctx.x19 = reinterpret_cast<uint64_t>(entry);
     s->fctx.x20 = reinterpret_cast<uint64_t>(arg);
+#elif defined(__arm__)
+    s->fctx.sp = static_cast<uint32_t>(top);
+    s->fctx.lr = reinterpret_cast<uintptr_t>(&x86_fiber_trampoline);
+    s->fctx.r4 = reinterpret_cast<uintptr_t>(entry);
+    s->fctx.r5 = reinterpret_cast<uintptr_t>(arg);
+    // Preserve the platform's r9 convention and initial FP control state.
+    asm volatile("mov %0, r9" : "=r"(s->fctx.r9));
+    asm volatile("vmrs %0, fpscr" : "=r"(s->fctx.fpscr));
 #elif defined(__x86_64__)
     s->fctx.rsp = static_cast<uint64_t>(top);
     s->fctx.rbp = 0;
@@ -256,7 +280,7 @@ bool InitFiberStack(FiberState* s, void (*entry)(void*), void* arg) {
 
 void DestroyFiber(FiberState* s) {
     if (!s) return;
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) || defined(__vita__)
     if (s->stack_mem) free(s->stack_mem);
 #else
     if (s->stack_mem) munmap(s->stack_mem, s->stack_total);
