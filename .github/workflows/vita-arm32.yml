@@ -4,6 +4,8 @@ on:
     paths:
       - 'port/vita/**'
       - 'sdk/runtime/cpu/fiber*'
+      - 'sdk/runtime/gpu/index_bounds.h'
+      - 'sdk/runtime/gpu/vertex.cpp'
       - '.github/workflows/vita-arm32.yml'
   workflow_dispatch:
 permissions:
@@ -19,6 +21,12 @@ jobs:
           arm-linux-gnueabihf-g++ -std=c++17 -O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -I sdk/runtime port/vita/fiber_probe.cpp sdk/runtime/cpu/fibers.cpp sdk/runtime/cpu/fiber_switch_arm32.S -o /tmp/fiber-probe
           qemu-arm -cpu cortex-a9 -L /usr/arm-linux-gnueabihf /tmp/fiber-probe | tee /tmp/fiber.log
           grep -qx FIBER=PASS /tmp/fiber.log
+      - name: Execute segmented memory and NEON index tests
+        run: |
+          arm-linux-gnueabihf-g++ -std=c++17 -O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -I sdk/runtime port/vita/runtime_probe.cpp -o /tmp/runtime-probe
+          qemu-arm -cpu cortex-a9 -L /usr/arm-linux-gnueabihf /tmp/runtime-probe | tee /tmp/runtime.log
+          grep -qx GUEST_MAP=PASS /tmp/runtime.log
+          grep -qx INDEX_NEON=PASS /tmp/runtime.log
   vitasdk:
     runs-on: ubuntu-24.04
     container: vitasdk/vitasdk:2026.08
@@ -28,5 +36,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ScarfaceVita-FiberProbe-not-game
-          path: build/vita/ScarfaceVita-FiberProbe.vpk
+          path: build/vita/ScarfaceVita-*Probe.vpk
           if-no-files-found: error

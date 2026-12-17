@@ -1,3 +1,4 @@
+#include "gpu/index_bounds.h"
 #include "gpu/vertex.h"
 
 #include <algorithm>
@@ -211,10 +212,7 @@ struct Inputs {
     int nregs;
 };
 
-struct IndexBounds {
-    uint32_t first = 0;
-    uint32_t last = 0;
-};
+
 
 // the declaration's register layout, or the one an FVF handle stands for, built into fvf_layout
 const VertexShader* PickLayout(const State& s, VertexShader& fvf_layout) {
@@ -231,15 +229,7 @@ bool Pretransformed(const State& s) {
 }
 
 IndexBounds IndexRange(const uint8_t* ip, uint32_t count) {
-    uint16_t lo16 = 0xFFFF;
-    uint16_t hi16 = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        uint16_t v;
-        std::memcpy(&v, ip + i * 2, 2);
-        lo16 = std::min(lo16, v);
-        hi16 = std::max(hi16, v);
-    }
-    return {lo16, hi16};
+    return ScanIndex16(ip, count);
 }
 
 // logical vertex numbers in draw order
