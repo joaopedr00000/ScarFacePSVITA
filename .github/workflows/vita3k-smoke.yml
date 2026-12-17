@@ -1,0 +1,82 @@
+name: Vita3K runtime smoke (not game)
+on:
+  push:
+    paths: ['.github/workflows/vita3k-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    container: vitasdk/vitasdk:2026.08
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S port/vita -B build/vita -DCMAKE_BUILD_TYPE=Release && cmake --build build/vita -j2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vita3k-probes
+          path: build/vita/ScarfaceVita-*Probe.vpk
+          if-no-files-found: error
+  emulator:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: vita3k-probes
+          path: probes
+      - name: Install Linux display dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth imagemagick libgl1 libegl1 libgl1-mesa-dri mesa-vulkan-drivers libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libxcb-icccm4 libxcb-keysyms1 libxcb-render-util0 libasound2t64 libpulse0 libdbus-1-3 libnss3
+      - name: Fetch official Vita3K AppImage
+        run: |
+          mkdir -p evidence
+          curl -fL --retry 3 https://github.com/Vita3K/Vita3K/releases/download/continuous/Vita3K-x86_64.AppImage -o /tmp/Vita3K.AppImage
+          sha256sum /tmp/Vita3K.AppImage | tee evidence/emulator-sha256.txt
+          chmod +x /tmp/Vita3K.AppImage
+          cd /tmp
+          ./Vita3K.AppImage --appimage-extract >/dev/null
+      - name: Run four real Vita guest probes (HLE, no proprietary firmware)
+        shell: bash
+        run: |
+          set +e
+          export XDG_DATA_HOME="$PWD/evidence/data" XDG_CONFIG_HOME="$PWD/evidence/config" XDG_CACHE_HOME="$PWD/evidence/cache" XDG_RUNTIME_DIR="$PWD/evidence/runtime"
+          mkdir -p "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          export SDL_AUDIODRIVER=dummy QT_QPA_PLATFORM=xcb LIBGL_ALWAYS_SOFTWARE=1
+          export EMU=/tmp/squashfs-root/AppRun
+          xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
+            timeout 15s "$EMU" --help > evidence/cli.txt 2>&1
+            cat evidence/cli.txt
+            for name in Fiber Runtime GuestAbi Kernel; do
+              vpk="$PWD/probes/ScarfaceVita-${name}Probe.vpk"
+              test -s "$vpk" || { echo "missing $vpk"; continue; }
+              timeout 25s "$EMU" --console -B OpenGL "$vpk" > "evidence/$name.stdout.txt" 2>&1 &
+              pid=$!
+              sleep 5
+              import -window root "evidence/$name-desktop.png" 2>/dev/null || true
+              wait "$pid"
+              echo "$?" > "evidence/$name.exit.txt"
+              cat "evidence/$name.stdout.txt"
+            done
+          '
+          find "$PWD" /tmp/squashfs-root "$HOME/.local/share" -type f \( -name 'fiber-b001.log' -o -name 'runtime-b002.log' -o -name 'guest-abi-b003.log' -o -name 'kernel-b005.log' \) -print 2>/dev/null | sort -u | tee evidence/guest-log-paths.txt
+          while IFS= read -r p; do cp "$p" "evidence/$(basename "$p")"; done < evidence/guest-log-paths.txt
+          for f in fiber-b001.log runtime-b002.log guest-abi-b003.log kernel-b005.log; do
+            if test -f "evidence/$f"; then cat "evidence/$f"; else echo "MISSING GUEST LOG: $f"; fi
+          done
+          test -f evidence/fiber-b001.log && grep -qx FIBER=PASS evidence/fiber-b001.log &&
+          grep -qx GUEST_MAP=PASS evidence/runtime-b002.log &&
+          grep -qx INDEX_NEON=PASS evidence/runtime-b002.log &&
+          grep -qx GUEST_ABI=PASS evidence/guest-abi-b003.log &&
+          grep -q '^KERNEL_MEMORY=PASS ' evidence/kernel-b005.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vita3k-evidence-not-gameplay
+          path: |
+            evidence/*.txt
+            evidence/*.png
+            evidence/*.log
+          if-no-files-found: warn
