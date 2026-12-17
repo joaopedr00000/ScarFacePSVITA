@@ -1,4 +1,5 @@
 #include "gpu/shaders.h"
+#include "core/mulhi.h"
 #include "gpu/vertex.h"
 
 #include <algorithm>
@@ -559,8 +560,7 @@ uint64_t Hash(const void* p, size_t n, uint64_t h) {
     // 16 bytes a step through a 64 x 64 -> 128 bit multiply: it runs over textures every frame and keys every draw
     constexpr uint64_t k0 = 0x9E3779B97F4A7C15ull, k1 = 0xE7037ED1A0B428DBull;
     auto mix = [](uint64_t a, uint64_t b) {
-        unsigned __int128 r = static_cast<unsigned __int128>(a) * b;
-        return uint64_t(r) ^ uint64_t(r >> 64);
+        return (a*b) ^ wide_math::MulHigh(a,b);
     };
     const uint8_t* b = static_cast<const uint8_t*>(p);
     uint64_t seed = h ^ k0;

@@ -464,7 +464,9 @@ private:
                 reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"))))
             set(GetCurrentThread(), L"render");
 #else
+        #ifndef __vita__
         pthread_setname_np(pthread_self(), "render");
+#endif
 #ifdef __ANDROID__
         cpu_affinity::PinRenderThreadFromRuntime();
 #endif

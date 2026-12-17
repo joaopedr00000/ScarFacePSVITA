@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "kernel/exports.h"
+#include "core/mulhi.h"
 
 namespace kernel {
 
@@ -143,7 +144,8 @@ KERNEL_EXPORT(283, RtlExtendedMagicDivide, 5) {
     int64_t n = int64_t(uint64_t(a[0]) | uint64_t(a[1]) << 32);
     uint64_t m = uint64_t(a[2]) | uint64_t(a[3]) << 32;
     uint64_t u = n < 0 ? 0 - uint64_t(n) : uint64_t(n);
-    uint64_t q = uint64_t((unsigned __int128)u * m >> 64) >> (a[4] & 0xFF);
+    const unsigned shift=a[4]&0xff;
+    uint64_t q = shift<64 ? wide_math::MulHigh(u,m)>>shift : 0;
     if (n < 0) q = 0 - q;
     ctx.edx = uint32_t(q >> 32);
     return uint32_t(q);
