@@ -26,7 +26,8 @@ jobs:
           cmake --build /tmp/cross-build --parallel 4
           cmake --install /tmp/cross-build
       - name: Fix missing standard header on GCC (local toolkit only)
-        run: sed -i '1i #include <array>' src/backend/shader_profiles.cpp
+        run: |
+          sed -i '1i #include <array>' src/backend/shader_profiles.cpp
       - name: Configure full compiler
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENSHACCG_ENABLE_GLSLANG=ON -DOPENSHACCG_ENABLE_SPIRV_TOOLS=ON -DOPENSHACCG_ENABLE_SPIRV_CROSS=ON -DOPENSHACCG_SPIRV_CROSS_INCLUDE_DIR=/tmp/cross-install/include -DOPENSHACCG_SPIRV_CROSS_CORE_LIBRARY=/tmp/cross-install/lib/libspirv-cross-core.a
       - name: Build compiler
