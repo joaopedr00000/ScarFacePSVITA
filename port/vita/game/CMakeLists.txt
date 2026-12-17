@@ -46,9 +46,11 @@ set(RUNTIME
 list(TRANSFORM RUNTIME PREPEND "${SDK}/")
 add_executable(scarface_boot ${GUEST} ${RUNTIME} main.cpp app.cpp input.cpp audio.cpp
   "${ROOT}/src/game/hooks.cpp" "${ROOT}/port/switch/switch_game_info.cpp"
-  "${ROOT}/port/android/kbm_stub.cpp" "${ROOT}/port/android/xnet_stub.cpp" reference_backend.cpp)
+  "${ROOT}/port/android/kbm_stub.cpp" "${ROOT}/port/android/xnet_stub.cpp"
+  "${ROOT}/port/android/vk_tex_neon.cpp" reference_backend.cpp)
 target_include_directories(scarface_boot PRIVATE "${SDK}" "${GEN_DIR}" "${ROOT}/src")
-target_compile_definitions(scarface_boot PRIVATE SCARFACE_SEGMENTED_GUEST SCARFACE_B020 SCARFACE_XBE_SHA1="0e1cedf2ec17bae03741fde479479d866ba72b22")
+## RefBackend consumes Assembled::vertices and rebuilt triangle indices, not raw vertex buffers.
+target_compile_definitions(scarface_boot PRIVATE XBE_RAW_VERTICES=0 SCARFACE_SEGMENTED_GUEST SCARFACE_B020 SCARFACE_XBE_SHA1="0e1cedf2ec17bae03741fde479479d866ba72b22")
 target_compile_options(scarface_boot PRIVATE -O2 -marm -mcpu=cortex-a9 -mfpu=neon -fno-strict-aliasing -fexceptions)
 target_link_libraries(scarface_boot PRIVATE vita2d pthread SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub SceSysmodule_stub SceFiber_stub SceCtrl_stub SceAudio_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceSysmem_stub m)
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
