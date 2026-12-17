@@ -1,0 +1,21 @@
+name: Local Vita3K emulator package
+on:
+  push:
+    paths: ['.github/workflows/private-vita3k-kit.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          set -eu
+          curl -fL --retry 3 https://github.com/Vita3K/Vita3K/releases/download/continuous/Vita3K-x86_64.AppImage -o Vita3K.AppImage
+          sha256sum Vita3K.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vita3k-local
+          path: Vita3K.AppImage
+          compression-level: 0
+          retention-days: 1
