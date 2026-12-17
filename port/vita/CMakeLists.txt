@@ -39,3 +39,15 @@ target_compile_options(kernel_probe PRIVATE -O2 -mcpu=cortex-a9 -mfpu=neon)
 target_link_libraries(kernel_probe PRIVATE SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceSysmem_stub)
 vita_create_self(kernel-eboot.bin kernel_probe)
 vita_create_vpk(ScarfaceVita-KernelProbe.vpk SCFVIT005 kernel-eboot.bin VERSION 01.00 NAME "Scarface Vita Kernel Probe")
+
+# Compile the real graphics translation units on CI, without private XBE data.
+# This is a compile-only gate, not a game link or a gameplay test.
+add_library(renderer_compile_gate OBJECT
+  game/reference_backend.cpp
+  "${SDK}/gpu/vertex.cpp"
+  "${SDK}/gpu/texture.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../android/vk_tex_neon.cpp")
+target_include_directories(renderer_compile_gate PRIVATE "${SDK}" "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
+target_compile_features(renderer_compile_gate PRIVATE cxx_std_20)
+target_compile_definitions(renderer_compile_gate PRIVATE SCARFACE_SEGMENTED_GUEST XBE_RAW_VERTICES=0)
+target_compile_options(renderer_compile_gate PRIVATE -O2 -marm -mcpu=cortex-a9 -mfpu=neon -fno-strict-aliasing -fexceptions)
