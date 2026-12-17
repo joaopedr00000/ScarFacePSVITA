@@ -1,4 +1,5 @@
 #include "nv2a_ilu.h"
+#include "nv2a_combiner.h"
 #include <cmath>
 #include <cstdio>
 using scarface::nv2a::Ilu;
@@ -24,6 +25,13 @@ int main(){
     const Vec lit=Ilu(7,Vec{.5f,.25f,0.f,2.f});
     check(lit[0]==1.f&&lit[1]==.5f&&near(lit[2],.0625f)&&lit[3]==1.f,"LIT non-scalar");
     check(Ilu(7,Vec{-1.f,1.f,0.f,8.f})==Vec{1.f,0.f,0.f,1.f},"LIT negative diffuse");
+    scarface::nv2a::CombinerRegs regs{};
+    regs[12]={.2f,.3f,.25f,.8f}; regs[4]={.5f,.6f,.75f,1.f};
+    scarface::nv2a::CombinerStagePair(regs,0x04200000u,0x000000c0u,0x0c200000u,0x000000c0u,false);
+    check(near(regs[12][2],.75f)&&near(regs[12][3],.25f),"combiner parallel RGB/alpha");
+    regs={}; regs[4]={0,0,1,1}; regs[5]={0,0,.25f,1};
+    scarface::nv2a::CombinerStagePair(regs,0x04200000u,0x000800c0u,0x05200420u,0x00004d00u,true);
+    check(near(regs[12][3],1.f)&&near(regs[13][3],.25f),"combiner old mux selector");
     if(!failures)std::puts("NV2A ILU reference checks PASS");
     return failures?1:0;
 }

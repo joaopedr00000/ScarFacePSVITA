@@ -1,5 +1,6 @@
 #include "rect.h"
 #include "nv2a_ilu.h"
+#include "nv2a_combiner.h"
 // Initial correctness-oriented software backend for the title's screen-space draws.
 // Unsupported states are counted and skipped, not represented as completed 3D rendering.
 #include <psp2/display.h>
@@ -80,10 +81,9 @@ struct SolidCombiner {
  static float Sat(float v){return std::clamp(v,0.f,1.f);}
  static float InputMap(float x,unsigned m){switch(m){case 0:return std::max(x,0.f);case 0x20:return 1-Sat(x);case 0x40:return 2*std::max(x,0.f)-1;case 0x60:return 1-2*std::max(x,0.f);case 0x80:return std::max(x,0.f)-.5f;case 0xa0:return .5f-std::max(x,0.f);case 0xc0:return x;default:return -x;}}
  static float OutputMap(float x,unsigned m){switch(m){case 8:x-=.5f;break;case 16:x*=2;break;case 24:x=(x-.5f)*2;break;case 32:x*=4;break;case 48:x*=.5f;break;}return std::clamp(x,-1.f,1.f);}
- V4 Run(V4 color)const{for(auto& c:color)c=Sat(c);if(!s.ps)return color;const uint32_t* d=s.ps->def;V4 r[16]{};r[4]=color;r[5]={0,0,0,1};r[3]=Color(s.rs[kRsFogColor]);r[3][3]=0;r[12][3]=1;for(int i=8;i<12;++i)r[i][3]=1;
+ V4 Run(V4 color)const{for(auto& c:color)c=Sat(c);if(!s.ps)return color;const uint32_t* d=s.ps->def;scarface::nv2a::CombinerRegs r{};r[4]=color;r[5]={0,0,0,1};r[3]=Color(s.rs[kRsFogColor]);r[3][3]=0;r[12][3]=1;for(int i=8;i<12;++i)r[i][3]=1;
  auto in=[&](unsigned token,int j,bool alpha){unsigned reg=token&15;int c=alpha?((token&16)?3:2):((token&16)?3:j);return InputMap(r[reg][c],token&0xe0);};
- auto stage=[&](uint32_t inputs,uint32_t output,bool alpha){unsigned fl=output>>12;V4 ab{},cd{},sum{};int a=alpha?3:0,b=alpha?4:3;for(int j=a;j<b;++j){ab[j]=in(inputs>>24,j,alpha)*in(inputs>>16,j,alpha);cd[j]=in(inputs>>8,j,alpha)*in(inputs,j,alpha);}if(!alpha){if(fl&2)ab.fill(ab[0]+ab[1]+ab[2]);if(fl&1)cd.fill(cd[0]+cd[1]+cd[2]);}bool choose=(d[53]&0x100)?r[12][3]>=.5f:(unsigned(std::round(Sat(r[12][3])*255))&1);for(int j=a;j<b;++j){sum[j]=OutputMap((fl&4)?(choose?cd[j]:ab[j]):ab[j]+cd[j],fl&0x38);ab[j]=OutputMap(ab[j],fl&0x38);cd[j]=OutputMap(cd[j],fl&0x38);}auto put=[&](unsigned dest,const V4& v,bool blue){if(dest!=4&&dest!=5&&(dest<8||dest>13))return;for(int j=a;j<b;++j)r[dest][j]=v[j];if(!alpha&&blue)r[dest][3]=v[2];};put((output>>4)&15,ab,fl&0x80);put(output&15,cd,fl&0x40);put((output>>8)&15,sum,false);};
- for(unsigned j=0;j<std::min(d[53]&255u,8u);++j){r[1]=constants[(d[53]&0x1000)?j*2:0];r[2]=constants[(d[53]&0x10000)?j*2+1:1];stage(d[34+j],d[45+j],false);stage(d[j],d[26+j],true);}
+ for(unsigned j=0;j<std::min(d[53]&255u,8u);++j){r[1]=constants[(d[53]&0x1000)?j*2:0];r[2]=constants[(d[53]&0x10000)?j*2+1:1];scarface::nv2a::CombinerStagePair(r,d[34+j],d[45+j],d[j],d[26+j],(d[53]&0x100)!=0);}
  if(!d[8]&&!d[9])return r[12];r[1]=constants[16];r[2]=constants[17];unsigned fl=d[9]&255;for(int j=0;j<3;++j){r[14][j]=((fl&64)?1-r[5][j]:r[5][j])+((fl&32)?1-r[12][j]:r[12][j]);if(fl&128)r[14][j]=Sat(r[14][j]);r[15][j]=in(d[9]>>24,j,false)*in(d[9]>>16,j,false);}V4 out{};for(int j=0;j<3;++j){float a=in(d[8]>>24,j,false);out[j]=in(d[8],j,false)+a*in(d[8]>>16,j,false)+(1-a)*in(d[8]>>8,j,false);}out[3]=in(d[9]>>8,3,true);return out;
  }
 };
