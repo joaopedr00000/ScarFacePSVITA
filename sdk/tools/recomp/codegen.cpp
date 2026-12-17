@@ -161,7 +161,7 @@ std::string CodeGen::Target(uint32_t t) {
         labels_.insert(t);
         return Fmt("goto loc_%08X;", t);
     }
-    if (an_.functions.count(t)) return Fmt("{ X86_SAVE_FLAGS(); %s(ctx, base); return; }", FuncName(t).c_str());
+    if (an_.functions.count(t)) return Fmt("{ X86_SAVE_FLAGS(); X86_DIRECT_TAIL(%s); }", FuncName(t).c_str());
     return Fmt("{ X86_SAVE_FLAGS(); x86_icall(ctx, base, 0x%Xu); return; }", t);
 }
 

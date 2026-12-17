@@ -93,6 +93,17 @@ extern "C" __attribute__((used)) inline int _fltused = 0;
         X86_MEM32(ctx.esp) = _v; \
     } while (0)
 
+// A lifted direct guest jump is not a native call. For the private Clang ARM32
+// build make the stack-neutral transfer mandatory (diagnostic B010).
+#if defined(SCARFACE_FORCE_DIRECT_TAILCALLS)
+#if !defined(__clang__)
+#error SCARFACE_FORCE_DIRECT_TAILCALLS currently requires Clang musttail support
+#endif
+#define X86_DIRECT_TAIL(fn) [[clang::musttail]] return fn(ctx, base)
+#else
+#define X86_DIRECT_TAIL(fn) return fn(ctx, base)
+#endif
+
 #define X86_SAVE_FLAGS() (ctx.cf = cf, ctx.zf = zf, ctx.sf = sf, ctx.of = of, ctx.pf = pf)
 #define X86_LOAD_FLAGS() uint32_t cf = ctx.cf, zf = ctx.zf, sf = ctx.sf, of = ctx.of, pf = ctx.pf
 #define X86_BARRIER() __asm__ volatile("" ::: "memory")
