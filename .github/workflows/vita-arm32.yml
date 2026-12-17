@@ -4,6 +4,9 @@ on:
     paths:
       - 'port/vita/**'
       - 'sdk/runtime/cpu/fiber*'
+      - 'sdk/runtime/cpu/x86_ops.h'
+      - 'sdk/runtime/cpu/guest_access.h'
+      - 'sdk/tools/recomp/**'
       - 'sdk/runtime/gpu/index_bounds.h'
       - 'sdk/runtime/gpu/vertex.cpp'
       - '.github/workflows/vita-arm32.yml'
@@ -27,6 +30,11 @@ jobs:
           qemu-arm -cpu cortex-a9 -L /usr/arm-linux-gnueabihf /tmp/runtime-probe | tee /tmp/runtime.log
           grep -qx GUEST_MAP=PASS /tmp/runtime.log
           grep -qx INDEX_NEON=PASS /tmp/runtime.log
+      - name: Execute segmented x86 instruction ABI on ARM32
+        run: |
+          arm-linux-gnueabihf-g++ -std=c++17 -O2 -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=hard -DSCARFACE_SEGMENTED_GUEST -I sdk/runtime port/vita/guest_abi_probe.cpp -o /tmp/guest-abi
+          qemu-arm -cpu cortex-a9 -L /usr/arm-linux-gnueabihf /tmp/guest-abi | tee /tmp/guest-abi.log
+          grep -qx GUEST_ABI=PASS /tmp/guest-abi.log
   vitasdk:
     runs-on: ubuntu-24.04
     container: vitasdk/vitasdk:2026.08
@@ -37,4 +45,15 @@ jobs:
         with:
           name: ScarfaceVita-FiberProbe-not-game
           path: build/vita/ScarfaceVita-*Probe.vpk
+          if-no-files-found: error
+  host-recompiler:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build host recompilation tool without any game assets
+        run: cmake -S port/host-tools -B build/host -DCMAKE_BUILD_TYPE=Release && cmake --build build/host --target xbe_recomp -j2
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Scarface-xbe-recomp-linux
+          path: build/host/xbe_recomp
           if-no-files-found: error

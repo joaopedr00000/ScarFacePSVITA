@@ -13,3 +13,7 @@ Reference: Arm AAPCS32 https://github.com/ARM-software/abi-aa/blob/main/aapcs32/
 - Halo CE / Xita: NV2A combiner and vertex program translation, ahead-of-time shader capture/pack, native GPU path, per-function comparison, separate host/physical timing. Study https://github.com/BirchWoodGod/halo-ce-vita and https://github.com/Xita-Project/xita; no GPL source copied or linked. Halo 2 remains experimental, not evidence of a working hardware port.
 - Scarface NX/LittleRecomp: retain title hooks and SD streaming, async cache writes. Replace 4 GB VA and Vulkan; no direct port of Switch 16 MiB thread stacks.
 - B001 passed QEMU ARM32 and VitaSDK compilation; B002 tests the new infrastructure, not game execution.
+
+## B003 — generated instruction memory ABI
+Opt-in SCARFACE_SEGMENTED_GUEST routes scalar loads/stores, XMM copies and REP string instructions through GuestMap. Scalar access uses memcpy and supports scattered pages. Atomic pointers and x87 80-bit pointers still need contiguous backing; unaligned atomics, kernel allocator and raw host pointer sites are not migrated. No full game build until those paths are audited. The original Switch/Windows/Android path remains the default.
+CI builds an asset-free Linux xbe_recomp tool. Run port/vita/prepare_private.py locally with a legal XBE and --recompiler /path/to/xbe_recomp. The user-supplied variant has matching title/entry/thunk and section digests but a different whole-file hash; --allow-variant is an experimental opt-in, not a declaration of hook compatibility. Do not commit original or generated files.

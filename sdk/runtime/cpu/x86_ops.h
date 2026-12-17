@@ -6,6 +6,9 @@
 #include <type_traits>
 
 #include "x86_context.h"
+#ifdef SCARFACE_SEGMENTED_GUEST
+#include "guest_access.h"
+#endif
 
 // The guest's unaligned scalar accesses. AArch64 permits unaligned loads and stores for these types, and the runtime
 // is built with -fno-strict-aliasing, so may_alias alone carries the meaning. The older aligned(1) attribute made GCC
@@ -17,6 +20,18 @@ typedef uint64_t __attribute__((may_alias)) x86_u64u;
 typedef float __attribute__((may_alias)) x86_f32u;
 typedef double __attribute__((may_alias)) x86_f64u;
 
+#ifdef SCARFACE_SEGMENTED_GUEST
+#define X86_MEM8(a) (::scarface::guest::Ref<uint8_t>{base,uint32_t(a)})
+#define X86_MEM16(a) (::scarface::guest::Ref<uint16_t>{base,uint32_t(a)})
+#define X86_MEM32(a) (::scarface::guest::Ref<uint32_t>{base,uint32_t(a)})
+#define X86_MEM64(a) (::scarface::guest::Ref<uint64_t>{base,uint32_t(a)})
+#define X86_MEMF32(a) (::scarface::guest::Ref<float>{base,uint32_t(a)})
+#define X86_MEMF64(a) (::scarface::guest::Ref<double>{base,uint32_t(a)})
+#define X86_PTR(T,a) reinterpret_cast<T*>(::scarface::guest::Span(base,uint32_t(a),sizeof(T)))
+#define X86_SPAN(a,n) (::scarface::guest::Span(base,uint32_t(a),n))
+#define X86_LOAD_XMM(a) (::scarface::guest::Load<X86Xmm>(base,uint32_t(a)))
+#define X86_STORE_XMM(a,v) (::scarface::guest::Store<X86Xmm>(base,uint32_t(a),v))
+#else
 #define X86_MEM8(a) (*(uint8_t*)(base + (uint32_t)(a)))
 #define X86_MEM16(a) (*(x86_u16u*)(base + (uint32_t)(a)))
 #define X86_MEM32(a) (*(x86_u32u*)(base + (uint32_t)(a)))
@@ -24,6 +39,11 @@ typedef double __attribute__((may_alias)) x86_f64u;
 #define X86_MEMF32(a) (*(x86_f32u*)(base + (uint32_t)(a)))
 #define X86_MEMF64(a) (*(x86_f64u*)(base + (uint32_t)(a)))
 #define X86_PTR(T, a) ((T*)(base + (uint32_t)(a)))
+#define X86_SPAN(a,n) (base+uint32_t(a))
+inline X86Xmm x86_load_xmm(const uint8_t* p) {X86Xmm v;std::memcpy(&v,p,sizeof v);return v;}
+#define X86_LOAD_XMM(a) x86_load_xmm(base+uint32_t(a))
+#define X86_STORE_XMM(a,v) std::memcpy(base+uint32_t(a),&(v),sizeof(X86Xmm))
+#endif
 
 // The recompiled code is built on the player's PC into a DLL beside the executable (app/game_code.cpp) on Windows,
 // or into an ELF shared library (libScarface.so) on Android/Linux. Strong definitions on the host interpose weak
@@ -248,6 +268,9 @@ inline uint64_t mmx_map2(uint64_t a, uint64_t b, F f) {
 
 // rep movs: element by element semantics, fast path when the ranges cannot interfere
 inline void x86_rep_movs(X86Context& ctx, uint8_t* base, uint32_t w) {
+#ifdef SCARFACE_SEGMENTED_GUEST
+    scarface::guest::RepMovs(ctx,base,w);
+#else
     uint32_t n = ctx.ecx;
     if (!n) return;
     uint32_t bytes = n * w;
@@ -265,9 +288,13 @@ inline void x86_rep_movs(X86Context& ctx, uint8_t* base, uint32_t w) {
         ctx.edi += d;
     }
     ctx.ecx = 0;
+#endif
 }
 
 inline void x86_rep_stos(X86Context& ctx, uint8_t* base, uint32_t w) {
+#ifdef SCARFACE_SEGMENTED_GUEST
+    scarface::guest::RepStos(ctx,base,w);
+#else
     uint32_t n = ctx.ecx;
     if (!n) return;
     if (!ctx.df) {
@@ -311,4 +338,5 @@ inline void x86_rep_stos(X86Context& ctx, uint8_t* base, uint32_t w) {
         ctx.edi += d;
     }
     ctx.ecx = 0;
+#endif
 }

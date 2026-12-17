@@ -44,7 +44,7 @@ bool CodeGen::EmitX87(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
     auto fmem = [&](const ZydisDecodedOperand& o) -> std::string {
         if (o.size == 32) return "(double)X86_MEMF32(ea)";
         if (o.size == 64) return "X86_MEMF64(ea)";
-        return "x87_load80(X86_PTR(uint8_t, ea))";
+        return "x87_load80(X86_SPAN(ea, 10))";
     };
     auto imem = [&](const ZydisDecodedOperand& o) -> std::string {
         if (o.size == 16) return "(double)(int16_t)X86_MEM16(ea)";
@@ -103,7 +103,7 @@ bool CodeGen::EmitX87(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
                 auto& o = ops[mi];
                 if (o.size == 32) emit(F("X86_MEMF32(ea) = (float)X87_ST(0);%s", pop));
                 else if (o.size == 64) emit(F("X86_MEMF64(ea) = X87_ST(0);%s", pop));
-                else emit(F("x87_store80(X86_PTR(uint8_t, ea), X87_ST(0));%s", pop));
+                else emit(F("x87_store80(X86_SPAN(ea, 10), X87_ST(0));%s", pop));
             } else {
                 emit(F("%s = X87_ST(0);%s", st(StIndex(ops[0])).c_str(), pop));
             }
@@ -246,7 +246,7 @@ bool CodeGen::EmitSse(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
     // 128 bit source as an X86Xmm expression
     auto src128 = [&]() -> std::string {
         if (s >= 0) return F("ctx.xmm[%d]", s);
-        return "*X86_PTR(X86Xmm, ea)";
+        return "X86_LOAD_XMM(ea)";
     };
     auto srcf0 = [&]() -> std::string {
         if (s >= 0) return F("ctx.xmm[%d].f[0]", s);
@@ -287,7 +287,7 @@ bool CodeGen::EmitSse(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
         case ZYDIS_MNEMONIC_MOVDQA:
         case ZYDIS_MNEMONIC_MOVDQU:
             if (d >= 0) emit(F("ctx.xmm[%d] = %s;", d, src128().c_str()));
-            else emit(F("*X86_PTR(X86Xmm, ea) = ctx.xmm[%d];", s));
+            else emit(F("X86_STORE_XMM(ea, ctx.xmm[%d]);", s));
             return true;
         case ZYDIS_MNEMONIC_MOVSS:
             if (d >= 0 && s >= 0) emit(F("ctx.xmm[%d].f[0] = ctx.xmm[%d].f[0];", d, s));
@@ -343,7 +343,7 @@ bool CodeGen::EmitSse(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
         case ZYDIS_MNEMONIC_CVTPS2PI:
         case ZYDIS_MNEMONIC_CVTTPS2PI: {
             const char* fn = m == ZYDIS_MNEMONIC_CVTPS2PI ? "sse_cvt" : "sse_cvtt";
-            std::string src = s >= 0 ? F("ctx.xmm[%d]", s) : "*X86_PTR(X86Xmm, ea)";
+            std::string src = s >= 0 ? F("ctx.xmm[%d]", s) : "X86_LOAD_XMM(ea)";
             emit(F("X86Xmm v = %s; ctx.mm[%d] = (uint64_t)(uint32_t)%s(v.f[0]) | ((uint64_t)(uint32_t)%s(v.f[1]) << 32);",
                    src.c_str(), MmIndex(ops[0]), fn, fn));
             return true;
