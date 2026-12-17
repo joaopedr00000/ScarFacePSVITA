@@ -74,10 +74,14 @@ HLE_STDCALL(XInitDevices, 2) {
 
 HLE_STDCALL(XInputOpen, 4) {
     uint32_t type = a[0], port = a[1];
-    if (type != kGamepadType || port > 3) return 0;
+    if (type != kGamepadType || port > 3) {
+        LOG_FIRST(8,"[xinput] open rejected type=%08X port=%u",type,port);
+        return 0;
+    }
     uint32_t h = mem::AllocSystem(16);
     std::lock_guard<std::mutex> lock(g_ports_lock);
     g_handles[h] = {port, 0, {}};
+    LOGR("[xinput] open port=%u handle=%08X",port,h);
     return h;
 }
 
@@ -93,14 +97,25 @@ HLE_STDCALL(XInputGetState, 2) {
     {
         std::lock_guard<std::mutex> lock(g_ports_lock);
         auto it = g_handles.find(a[0]);
-        if (it == g_handles.end()) return 6;  // ERROR_INVALID_HANDLE
+        if (it == g_handles.end()) {LOG_FIRST(8,"[xinput] invalid handle=%08X",a[0]);return 6;}  // ERROR_INVALID_HANDLE
         port = it->second.port;
     }
+    #ifdef __vita__
+    input::Pad p = input::ConsumeVita(int(port));
+#else
     input::Pad p = input::Poll(int(port));
+#endif
     if (!p.connected) return 1167;  // ERROR_DEVICE_NOT_CONNECTED
     std::lock_guard<std::mutex> lock(g_ports_lock);
-    Handle& h = g_handles[a[0]];
-    if (std::memcmp(&p, &h.last, sizeof(p))) h.packet++;
+    auto it = g_handles.find(a[0]);
+    if(it==g_handles.end())return 6;
+    Handle& h = it->second;
+    bool changed=p.connected!=h.last.connected||p.buttons!=h.last.buttons||std::memcmp(p.analog,h.last.analog,8)||p.lx!=h.last.lx||p.ly!=h.last.ly||p.rx!=h.last.rx||p.ry!=h.last.ry;
+    if(changed)h.packet++;
+    #ifdef __vita__
+    static unsigned calls=0; ++calls;
+    if(calls<=3||calls%120==0||(changed&&(p.buttons!=h.last.buttons||p.analog[0]!=h.last.analog[0])))LOGR("[xinput] getstate calls=%u port=%u packet=%u buttons=%04X A=%u start=%u out=%08X retaddr=%08X",calls,port,h.packet,unsigned(p.buttons),unsigned(p.analog[0]),unsigned(bool(p.buttons&16)),a[1],R32(ctx.esp));
+    #endif
     h.last = p;
     uint32_t s = a[1];
     W32(s, h.packet);  // XINPUT_STATE: packet, buttons, 8 analog buttons, thumbs
@@ -122,7 +137,7 @@ HLE_STDCALL(XInputGetCapabilities, 2) {
     {
         std::lock_guard<std::mutex> lock(g_ports_lock);
         auto it = g_handles.find(a[0]);
-        if (it == g_handles.end()) return 6;  // ERROR_INVALID_HANDLE
+        if (it == g_handles.end()) {LOG_FIRST(8,"[xinput] invalid handle=%08X",a[0]);return 6;}  // ERROR_INVALID_HANDLE
         port = it->second.port;
     }
     if (!input::Poll(int(port)).connected) return 1167;  // ERROR_DEVICE_NOT_CONNECTED

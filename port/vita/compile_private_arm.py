@@ -18,7 +18,7 @@ args=[a.clang,"--target=armv7a-none-eabi","-mcpu=cortex-a9","-mfpu=neon","-mfloa
 def compile_one(s):
     obj=a.out/(s.stem+".o")
     with (a.out/(s.stem+".log")).open("w") as log:
-        r=subprocess.run(args+["-c",str(s),"-o",str(obj)],stdout=log,stderr=subprocess.STDOUT)
+        r=subprocess.run(args+(["-O1"] if s.stem in ["x86_recomp.6","x86_recomp.7","x86_recomp.61"] else [])+["-c",str(s),"-o",str(obj)],stdout=log,stderr=subprocess.STDOUT)
     print(("PASS " if not r.returncode else "FAIL ")+s.stem,flush=True)
     return obj if not r.returncode else None
 with concurrent.futures.ThreadPoolExecutor(max_workers=max(1,min(a.jobs,4))) as ex:

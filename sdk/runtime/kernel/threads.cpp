@@ -109,7 +109,7 @@ void NameHostThread(const char* name) {
 }
 
 // recompiled code nests host frames as deep as the guest's calls, give it room
-void Spawn(std::function<void()> fn) {
+void Spawn(std::function<void()> fn, unsigned stackMiB=2) {
     auto* f = new std::function<void()>(std::move(fn));
 #ifdef _WIN32
     auto entry = [](void* p) -> DWORD {
@@ -124,7 +124,7 @@ void Spawn(std::function<void()> fn) {
     pthread_attr_init(&attr);
 #if defined(__vita__)
     // Native stack budget separate from the Xbox guest stack arena.
-    pthread_attr_setstacksize(&attr, 2u << 20);
+    pthread_attr_setstacksize(&attr, stackMiB << 20);
 #elif defined(__SWITCH__)
     // the fiber stacks are real heap too; the game's threads need less than 64 MB of address space here
     pthread_attr_setstacksize(&attr, 16u << 20);
@@ -232,7 +232,11 @@ void StartThread(ThreadRef t) {
         MarkExited(*t, code);
         Unregister(t.get());
         t_current.reset();
+#ifdef SCARFACE_B020
+    }, t->id==0x14 ? 8 : 4);
+#else
     });
+#endif
 }
 
 void StartHostThread(const char* name, std::function<void(X86Context&)> fn) {

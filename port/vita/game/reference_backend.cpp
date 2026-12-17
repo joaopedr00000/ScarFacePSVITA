@@ -1,0 +1,226 @@
+#include "rect.h"
+// Initial correctness-oriented software backend for the title's screen-space draws.
+// Unsupported states are counted and skipped, not represented as completed 3D rendering.
+#include <psp2/display.h>
+#include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/cpu.h>
+#include <psp2/kernel/processmgr.h>
+#include <arm_neon.h>
+#include <vita2d.h>
+#include <map>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
+#include <memory>
+#include <vector>
+#include <type_traits>
+#include <cstdlib>
+#include "core/log.h"
+#include "kernel/kernel.h"
+#include "gpu/backend.h"
+#include "gpu/texture.h"
+#include "gpu/vertex.h"
+#include "../../android/vk_tex_neon.h"
+extern "C" {
+extern SceGxmFragmentProgram *_vita2d_colorFragmentProgram,*_vita2d_textureTintFragmentProgram;
+extern const unsigned char color_f_gxp_start[],texture_tint_f_gxp_start[],color_v_gxp_start[],texture_v_gxp_start[];
+}
+namespace gpu { namespace {
+using V4=std::array<float,4>;
+constexpr unsigned W=960,H=544;
+std::atomic<uint64_t> frames{0};
+uint8_t* checked(uint32_t va,size_t n){return va&&n?scarface::guest::TrySpan(kernel::g_base,va,n):nullptr;}
+struct Image { TextureDesc d;uint8_t* p=nullptr; };
+bool image(const Surface& s,Image& i){
+ if(!s.header || !checked(s.header,20)||!DescribeSurface(s,i.d))return false;
+ auto& d=i.d;if(!d.linear||d.width>2048||d.height>2048||!d.width||!d.height||(d.format!=0x12&&d.format!=0x1e)||d.pitch<d.width*4)return false;
+ i.p=checked(d.data,size_t(d.pitch)*d.height);return i.p!=nullptr;
+}
+uint32_t* row(Image& i,unsigned y){return reinterpret_cast<uint32_t*>(i.p+size_t(i.d.pitch)*y);}
+void masked(V4& dst,const V4& src,unsigned mask){for(int j=0;j<4;j++)if(mask&(8>>j))dst[j]=src[j];}
+// Interpret the original NV2A vertex program's common MAC and scalar ILU operations.
+// Programs with unsupported instructions or destinations fail closed.
+bool vertex_program(const State& s,const std::array<V4,16>& in,V4& pos,V4& uv,V4& color){
+ if(!s.vs||s.vs->program.empty()||s.vs->program.size()>1024)return false;
+ std::array<V4,13> r{};std::array<V4,16> out{};out[3]={0,0,0,1};out[9]={0,0,0,1};int ar=0;bool wrote=false;
+ auto& p=s.vs->program;
+ for(size_t i=0;i+3<p.size();i+=4){const uint32_t* t=&p[i];auto f=[&](int j,int b,int n){return(t[j]>>b)&((1u<<n)-1);};
+ unsigned mac=f(1,21,4),ilu=f(1,25,3);if(mac>13||ilu>4)return false;
+ auto src=[&](int n){unsigned neg=0,sw[4]{},reg=0,mux=0;
+ if(n==0){neg=f(1,8,1);for(int k=0;k<4;k++)sw[k]=f(1,6-2*k,2);reg=f(2,28,4);mux=f(2,26,2);}
+ if(n==1){neg=f(2,25,1);for(int k=0;k<4;k++)sw[k]=f(2,23-2*k,2);reg=f(2,13,4);mux=f(2,11,2);}
+ if(n==2){neg=f(2,10,1);for(int k=0;k<4;k++)sw[k]=f(2,8-2*k,2);reg=(f(2,0,2)<<2)|f(3,30,2);mux=f(3,28,2);if(ilu>=2)sw[1]=sw[2]=sw[3]=sw[0];}
+ V4 v{};if(mux==1&&reg<=12)v=reg==12?out[0]:r[reg];else if(mux==2)v=in[f(1,9,4)];else if(mux==3){int c=int(f(1,13,8))+(f(3,1,1)?ar:0);v=s.vsc[std::clamp(c,0,191)];}
+ V4 a{};for(int k=0;k<4;k++)a[k]=v[sw[k]]*(neg?-1.f:1.f);return a;};
+ V4 a=src(0),b=src(1),c=src(2),m{},z{};float dot=0;for(int j=0;j<(mac==7?4:3);j++)dot+=a[j]*b[j];if(mac==6)dot+=b[3];
+ for(int j=0;j<4;j++){float mul=(a[j]==0||b[j]==0)?0:a[j]*b[j];switch(mac){case 1:case 13:m[j]=a[j];break;case 2:m[j]=mul;break;case 3:m[j]=a[j]+c[j];break;case 4:m[j]=mul+c[j];break;case 5:case 6:case 7:m[j]=dot;break;case 8:m={1,a[1]*b[1],a[2],b[3]};break;case 9:m[j]=std::min(a[j],b[j]);break;case 10:m[j]=std::max(a[j],b[j]);break;case 11:m[j]=a[j]<b[j];break;case 12:m[j]=a[j]>=b[j];break;}}
+ if(ilu==1)z=c;else if(ilu>=2){if(c[0]==0)return false;float v=ilu==4?1.f/std::sqrt(std::abs(c[0])):1.f/c[0];z.fill(v);}
+ unsigned dest=f(3,20,4),om=f(3,12,4);auto write=[&](unsigned d,const V4& v,unsigned mask){if(d==12){masked(out[0],v,mask);wrote|=(mask!=0);}else if(d<12)masked(r[d],v,mask);};
+ if(mac==13){if(!std::isfinite(m[0])||std::abs(m[0])>100000.f)return false;ar=int(std::floor(m[0]+0.001f));}else if(mac&&!(ilu&&dest==1))write(dest,m,f(3,24,4));if(ilu)write(mac?1:dest,z,f(3,16,4));
+ if(om&&f(3,11,1)){unsigned o=f(3,3,8)&15;bool ui=f(3,2,1);masked(out[o],ui?z:m,om);if(o==0)wrote=true;}
+ if(f(3,0,1))break;
+ }
+ pos=out[0];uv=out[9];color=out[3];return wrote;
+}
+struct Vertex{float x,y,u,v;V4 c;};
+float edge(const Vertex& a,const Vertex& b,float x,float y){return(b.x-a.x)*(y-a.y)-(b.y-a.y)*(x-a.x);}
+unsigned byte(float x){return unsigned(std::clamp(x,0.f,1.f)*255.f+0.5f);}
+
+// CPU reference subset for texture-free NV2A combiner passes. All values in RGBA order.
+struct SolidCombiner {
+ const State& s;
+ V4 constants[18]{};
+ explicit SolidCombiner(const State& st):s(st){for(unsigned j=0;j<8;++j){constants[j*2]=Color(s.simple[(kMPsConstant0+j*4)/4]);constants[j*2+1]=Color(s.simple[(kMPsConstant1+j*4)/4]);}constants[16]=Color(s.simple[kMPsFinalConstant0/4]);constants[17]=Color(s.simple[kMPsFinalConstant1/4]);}
+ static V4 Color(uint32_t v){return {float((v>>16)&255)/255.f,float((v>>8)&255)/255.f,float(v&255)/255.f,float(v>>24)/255.f};}
+ static float Sat(float v){return std::clamp(v,0.f,1.f);}
+ static float InputMap(float x,unsigned m){switch(m){case 0:return std::max(x,0.f);case 0x20:return 1-Sat(x);case 0x40:return 2*std::max(x,0.f)-1;case 0x60:return 1-2*std::max(x,0.f);case 0x80:return std::max(x,0.f)-.5f;case 0xa0:return .5f-std::max(x,0.f);case 0xc0:return x;default:return -x;}}
+ static float OutputMap(float x,unsigned m){switch(m){case 8:x-=.5f;break;case 16:x*=2;break;case 24:x=(x-.5f)*2;break;case 32:x*=4;break;case 48:x*=.5f;break;}return std::clamp(x,-1.f,1.f);}
+ V4 Run(V4 color)const{for(auto& c:color)c=Sat(c);if(!s.ps)return color;const uint32_t* d=s.ps->def;V4 r[16]{};r[4]=color;r[5]={0,0,0,1};r[3]=Color(s.rs[kRsFogColor]);r[3][3]=0;r[12][3]=1;for(int i=8;i<12;++i)r[i][3]=1;
+ auto in=[&](unsigned token,int j,bool alpha){unsigned reg=token&15;int c=alpha?((token&16)?3:2):((token&16)?3:j);return InputMap(r[reg][c],token&0xe0);};
+ auto stage=[&](uint32_t inputs,uint32_t output,bool alpha){unsigned fl=output>>12;V4 ab{},cd{},sum{};int a=alpha?3:0,b=alpha?4:3;for(int j=a;j<b;++j){ab[j]=in(inputs>>24,j,alpha)*in(inputs>>16,j,alpha);cd[j]=in(inputs>>8,j,alpha)*in(inputs,j,alpha);}if(!alpha){if(fl&2)ab.fill(ab[0]+ab[1]+ab[2]);if(fl&1)cd.fill(cd[0]+cd[1]+cd[2]);}bool choose=(d[53]&0x100)?r[12][3]>=.5f:(unsigned(std::round(Sat(r[12][3])*255))&1);for(int j=a;j<b;++j){sum[j]=OutputMap((fl&4)?(choose?cd[j]:ab[j]):ab[j]+cd[j],fl&0x38);ab[j]=OutputMap(ab[j],fl&0x38);cd[j]=OutputMap(cd[j],fl&0x38);}auto put=[&](unsigned dest,const V4& v,bool blue){if(dest!=4&&dest!=5&&(dest<8||dest>13))return;for(int j=a;j<b;++j)r[dest][j]=v[j];if(!alpha&&blue)r[dest][3]=v[2];};put((output>>4)&15,ab,fl&0x80);put(output&15,cd,fl&0x40);put((output>>8)&15,sum,false);};
+ for(unsigned j=0;j<std::min(d[53]&255u,8u);++j){r[1]=constants[(d[53]&0x1000)?j*2:0];r[2]=constants[(d[53]&0x10000)?j*2+1:1];stage(d[34+j],d[45+j],false);stage(d[j],d[26+j],true);}
+ if(!d[8]&&!d[9])return r[12];r[1]=constants[16];r[2]=constants[17];unsigned fl=d[9]&255;for(int j=0;j<3;++j){r[14][j]=((fl&64)?1-r[5][j]:r[5][j])+((fl&32)?1-r[12][j]:r[12][j]);if(fl&128)r[14][j]=Sat(r[14][j]);r[15][j]=in(d[9]>>24,j,false)*in(d[9]>>16,j,false);}V4 out{};for(int j=0;j<3;++j){float a=in(d[8]>>24,j,false);out[j]=in(d[8],j,false)+a*in(d[8]>>16,j,false)+(1-a)*in(d[8]>>8,j,false);}out[3]=in(d[9]>>8,3,true);return out;
+ }
+};
+struct DrawBlend {
+ bool enabled,test; unsigned src,dst,op,func,ref,mask;V4 constant;
+ explicit DrawBlend(const State& s):enabled(s.simple[kMBlendEnable/4]!=0),test(s.simple[kMAlphaTestEnable/4]!=0),src(s.simple[kMSrcBlend/4]),dst(s.simple[kMDestBlend/4]),op(s.simple[kMBlendOp/4]),func(s.simple[kMAlphaFunc/4]),ref(s.simple[kMAlphaRef/4]&255),mask(s.simple[kMColorWriteEnable/4]),constant(SolidCombiner::Color(s.simple[kMBlendColor/4])){}
+ static float Factor(unsigned f,const V4& a,const V4& b,const V4& c,int j){switch(f){case 0:return 0;case 1:return 1;case 0x300:return a[j];case 0x301:return 1-a[j];case 0x302:return a[3];case 0x303:return 1-a[3];case 0x304:return b[3];case 0x305:return 1-b[3];case 0x306:return b[j];case 0x307:return 1-b[j];case 0x308:return j==3?1:std::min(a[3],1-b[3]);case 0x8001:case 0x8003:return c[j];case 0x8002:case 0x8004:return 1-c[j];default:return 1;}}
+ bool Pass(unsigned a)const{if(!test)return true;switch(func){case 0x200:return false;case 0x201:return a<ref;case 0x202:return a==ref;case 0x203:return a<=ref;case 0x204:return a>ref;case 0x205:return a!=ref;case 0x206:return a>=ref;default:return true;}}
+ uint32_t Apply(V4 a,uint32_t old)const{for(auto& v:a)v=SolidCombiner::Sat(v);if(!Pass(byte(a[3])))return old;V4 b=SolidCombiner::Color(old),o=a;if(enabled)for(int j=0;j<4;++j){float x=a[j]*Factor(src,a,b,constant,j),y=b[j]*Factor(dst,a,b,constant,j);o[j]=op==0x800a?x-y:op==0x800b?y-x:op==0x8007?std::min(a[j],b[j]):op==0x8008?std::max(a[j],b[j]):x+y;}uint32_t out=(byte(o[3])<<24)|(byte(o[0])<<16)|(byte(o[1])<<8)|byte(o[2]);uint32_t m=0;for(unsigned j=0;j<4;++j)if(mask&(1u<<(j*8)))m|=255u<<(j*8);return (out&m)|(old&~m);}
+};
+
+// GXM accelerated screen-space subset; precompiled libvita2d shaders.
+
+class NativeRaster {
+ vita2d_texture *target=nullptr,*base=nullptr,*source=nullptr;
+ SceGxmContext* ctx=nullptr; SceGxmShaderPatcher* patch=nullptr;
+ SceGxmShaderPatcherId ids[2]{}; SceGxmSyncObject* sync=nullptr; std::map<uint64_t,SceGxmFragmentProgram*> variants;
+ bool ok=false; float ySign=1.f; unsigned sw=0,sh=0; uint64_t gpu=0,fallback=0,us=0;
+ static uint32_t Swap(uint32_t x){return (x&0xff00ff00u)|((x&255)<<16)|((x>>16)&255);}
+ static void Convert(uint32_t* d,const uint32_t* s,unsigned n){unsigned x=0;for(;x+8<=n;x+=8){auto v=vld4_u8(reinterpret_cast<const uint8_t*>(s+x));auto r=v.val[0];v.val[0]=v.val[2];v.val[2]=r;vst4_u8(reinterpret_cast<uint8_t*>(d+x),v);}for(;x<n;x++)d[x]=Swap(s[x]);}
+ static unsigned Factor(unsigned f){switch(f){case 0:return SCE_GXM_BLEND_FACTOR_ZERO;case 1:return SCE_GXM_BLEND_FACTOR_ONE;case 0x300:return SCE_GXM_BLEND_FACTOR_SRC_COLOR;case 0x301:return SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_COLOR;case 0x302:return SCE_GXM_BLEND_FACTOR_SRC_ALPHA;case 0x303:return SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;case 0x304:return SCE_GXM_BLEND_FACTOR_DST_ALPHA;case 0x305:return SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;case 0x306:return SCE_GXM_BLEND_FACTOR_DST_COLOR;case 0x307:return SCE_GXM_BLEND_FACTOR_ONE_MINUS_DST_COLOR;default:return 99;}}
+ SceGxmFragmentProgram* Program(bool textured,const SceGxmBlendInfo& b){uint32_t k;memcpy(&k,&b,4);uint64_t key=(uint64_t(k)<<1)|textured;auto it=variants.find(key);if(it!=variants.end())return it->second;if(variants.size()>=64)return nullptr;SceGxmFragmentProgram* f=nullptr;int rc=sceGxmShaderPatcherCreateFragmentProgram(patch,ids[textured],SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,SCE_GXM_MULTISAMPLE_NONE,&b,reinterpret_cast<const SceGxmProgram*>(textured?texture_v_gxp_start:color_v_gxp_start),&f);if(rc<0||!f){LOG_FIRST(8,"[gxm] patch failed rc=%08x",unsigned(rc));return nullptr;}variants.emplace(key,f);return f;}
+ static SceGxmBlendInfo Opaque(){SceGxmBlendInfo b{};b.colorMask=SCE_GXM_COLOR_MASK_ALL;b.colorFunc=b.alphaFunc=SCE_GXM_BLEND_FUNC_NONE;b.colorSrc=b.alphaSrc=SCE_GXM_BLEND_FACTOR_ONE;return b;}
+ bool Begin(){vita2d_pool_reset();int rc=sceGxmBeginScene(ctx,0,target->gxm_rtgt,nullptr,nullptr,sync,&target->gxm_sfc,&target->gxm_sfd);if(rc<0){LOG_FIRST(8,"[gxm] begin failed %08x",unsigned(rc));return false;}sceGxmSetViewport(ctx,W*.5f,W*.5f,H*.5f,ySign*H*.5f,.5f,.5f);sceGxmSetCullMode(ctx,SCE_GXM_CULL_NONE);sceGxmSetFrontDepthFunc(ctx,SCE_GXM_DEPTH_FUNC_ALWAYS);sceGxmSetFrontDepthWriteEnable(ctx,SCE_GXM_DEPTH_WRITE_DISABLED);return true;}
+ bool End(){int rc=sceGxmEndScene(ctx,nullptr,nullptr);sceGxmFinish(ctx);return rc>=0;}
+ void Blit(const vita2d_texture* t,unsigned w,unsigned h,float u,float v,SceGxmFragmentProgram* f){auto* vs=static_cast<vita2d_texture_vertex*>(vita2d_pool_memalign(6*sizeof(vita2d_texture_vertex),16));const vita2d_texture_vertex q[6]={{0,0,0,0,0},{float(w),0,0,u,0},{0,float(h),0,0,v},{float(w),0,0,u,0},{float(w),float(h),0,u,v},{0,float(h),0,0,v}};memcpy(vs,q,sizeof q);auto* old=_vita2d_textureTintFragmentProgram;_vita2d_textureTintFragmentProgram=f;vita2d_draw_array_textured(t,SCE_GXM_PRIMITIVE_TRIANGLES,vs,6,0xffffffff);_vita2d_textureTintFragmentProgram=old;}
+public:
+ bool Init(){vita2d_init_advanced(1024*1024);ctx=vita2d_get_context();patch=vita2d_get_shader_patcher();if(!ctx||!patch||sceGxmSyncObjectCreate(&sync)<0)return false;vita2d_texture_set_alloc_memblock_type(SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW);target=vita2d_create_empty_texture_rendertarget(W,H,SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);base=vita2d_create_empty_texture(W,H);if(!target||!base)return false;vita2d_texture_set_filters(base,SCE_GXM_TEXTURE_FILTER_POINT,SCE_GXM_TEXTURE_FILTER_POINT);if(sceGxmShaderPatcherRegisterProgram(patch,reinterpret_cast<const SceGxmProgram*>(color_f_gxp_start),&ids[0])<0||sceGxmShaderPatcherRegisterProgram(patch,reinterpret_cast<const SceGxmProgram*>(texture_tint_f_gxp_start),&ids[1])<0)return false;
+ auto* f=Program(false,Opaque());auto* texf=Program(true,Opaque());if(!f||!texf)return false;
+ for(float sign:{1.f,-1.f}){ySign=sign;memset(vita2d_texture_get_datap(target),0,W*H*4);if(!Begin())continue;auto* v=static_cast<vita2d_color_vertex*>(vita2d_pool_memalign(6*sizeof(vita2d_color_vertex),16));const vita2d_color_vertex q[6]={{0,0,0,0xff2468acu},{32,0,0,0xff2468acu},{0,32,0,0xff2468acu},{32,0,0,0xff2468acu},{32,32,0,0xff2468acu},{0,32,0,0xff2468acu}};memcpy(v,q,sizeof q);auto* old=_vita2d_colorFragmentProgram;_vita2d_colorFragmentProgram=f;vita2d_draw_array(SCE_GXM_PRIMITIVE_TRIANGLES,v,6);_vita2d_colorFragmentProgram=old;if(!End())continue;auto* pixels=static_cast<const uint32_t*>(vita2d_texture_get_datap(target));uint32_t actual=pixels[16*W+16];LOGR("[gxm] raster selftest y_sign=%d expected=ff2468ac actual=%08x",int(sign),actual);if(actual!=0xff2468acu)continue;
+ auto* bp=static_cast<uint32_t*>(vita2d_texture_get_datap(base));for(unsigned y=0;y<H;y++)std::fill_n(bp+y*W,W,y<H/2?0xff112233u:0xffaabbccu);if(!Begin())continue;Blit(base,W,H,1,1,texf);if(!End())continue;uint32_t top=pixels[16*W+16],bottom=pixels[(H-17)*W+16];LOGR("[gxm] texture selftest top=%08x bottom=%08x",top,bottom);if(top==0xff112233u&&bottom==0xffaabbccu){ok=true;break;}}
+ LOGR("[gxm] selftest=%u",unsigned(ok));return ok;}
+
+ bool Draw(Image& dst,const TextureDesc& td,const std::vector<uint8_t>& tex,const std::vector<Vertex>& verts,const Assembled& a,const DrawBlend& blend,const SolidCombiner& comb,bool solid){if(!ok||dst.d.width>W||dst.d.height>H||blend.test||a.indices.size()>3072||a.indices.empty()){++fallback;return false;}if(solid&&std::any_of(verts.begin(),verts.end(),[&](const Vertex& v){return v.c!=verts.front().c;})){++fallback;return false;}SceGxmBlendInfo b=Opaque();b.colorMask=0;if(blend.mask&1)b.colorMask|=SCE_GXM_COLOR_MASK_B;if(blend.mask&0x100)b.colorMask|=SCE_GXM_COLOR_MASK_G;if(blend.mask&0x10000)b.colorMask|=SCE_GXM_COLOR_MASK_R;if(blend.mask&0x1000000)b.colorMask|=SCE_GXM_COLOR_MASK_A;if(blend.enabled){unsigned src=Factor(blend.src),dstf=Factor(blend.dst);if(src>15||dstf>15){++fallback;return false;}b.colorSrc=b.alphaSrc=src;b.colorDst=b.alphaDst=dstf;b.colorFunc=b.alphaFunc=blend.op==0x800a?SCE_GXM_BLEND_FUNC_SUBTRACT:blend.op==0x800b?SCE_GXM_BLEND_FUNC_REVERSE_SUBTRACT:blend.op==0x8007?SCE_GXM_BLEND_FUNC_MIN:blend.op==0x8008?SCE_GXM_BLEND_FUNC_MAX:SCE_GXM_BLEND_FUNC_ADD;}
+ auto* f=Program(!solid,b);auto* copy=Program(true,Opaque());if(!f||!copy){++fallback;return false;}scarface::Bounds box;
+ if(!box.measure(verts,a.indices)){++fallback;return false;}
+ box.clip(dst.d.width,dst.d.height,1);
+ if(box.r<=box.l||box.b<=box.t)return true;
+ uint64_t t=sceKernelGetProcessTimeWide();if(!solid){if(!source||sw!=td.width||sh!=td.height){if(source)vita2d_free_texture(source);source=vita2d_create_empty_texture(td.width,td.height);sw=td.width;sh=td.height;if(source)vita2d_texture_set_filters(source,SCE_GXM_TEXTURE_FILTER_POINT,SCE_GXM_TEXTURE_FILTER_POINT);}if(!source){++fallback;return false;}auto* d=static_cast<uint8_t*>(vita2d_texture_get_datap(source));unsigned stride=vita2d_texture_get_stride(source);for(unsigned y=0;y<sh;y++)Convert(reinterpret_cast<uint32_t*>(d+y*stride),reinterpret_cast<const uint32_t*>(tex.data()+size_t(y)*sw*4),sw);}
+ auto* bp=static_cast<uint32_t*>(vita2d_texture_get_datap(base));for(int y=box.t;y<box.b;y++)Convert(bp+y*W+box.l,row(dst,y)+box.l,box.r-box.l);if(!Begin()){++fallback;return false;}Blit(base,dst.d.width,dst.d.height,float(dst.d.width)/W,float(dst.d.height)/H,copy);
+ if(solid){auto* v=static_cast<vita2d_color_vertex*>(vita2d_pool_memalign(a.indices.size()*sizeof(vita2d_color_vertex),16));auto c=comb.Run(verts.front().c);uint32_t col=RGBA8(byte(c[0]),byte(c[1]),byte(c[2]),byte(c[3]));for(size_t j=0;j<a.indices.size();j++){auto& q=verts[a.indices[j]];v[j]={q.x,q.y,0,col};}auto* old=_vita2d_colorFragmentProgram;_vita2d_colorFragmentProgram=f;vita2d_draw_array(SCE_GXM_PRIMITIVE_TRIANGLES,v,a.indices.size());_vita2d_colorFragmentProgram=old;}
+ else{auto* v=static_cast<vita2d_texture_vertex*>(vita2d_pool_memalign(a.indices.size()*sizeof(vita2d_texture_vertex),16));for(size_t j=0;j<a.indices.size();j++){auto& q=verts[a.indices[j]];v[j]={q.x,q.y,0,td.linear?q.u/td.width:q.u,td.linear?q.v/td.height:q.v};}auto* old=_vita2d_textureTintFragmentProgram;_vita2d_textureTintFragmentProgram=f;vita2d_draw_array_textured(source,SCE_GXM_PRIMITIVE_TRIANGLES,v,a.indices.size(),0xffffffff);_vita2d_textureTintFragmentProgram=old;}
+ if(!End()){++fallback;return false;}auto* rp=static_cast<const uint32_t*>(vita2d_texture_get_datap(target));for(int y=box.t;y<box.b;y++)Convert(row(dst,y)+box.l,rp+y*W+box.l,box.r-box.l);++gpu;us+=sceKernelGetProcessTimeWide()-t;return true;}
+ void Report(){LOGR("[gxm] raster_gpu=%llu cpu_fallback=%llu total_submit_readback_us=%llu variants=%u selftest=%u",(unsigned long long)gpu,(unsigned long long)fallback,(unsigned long long)us,unsigned(variants.size()),unsigned(ok));}
+};
+
+// Dynamic row workload: disjoint target rows, immutable source, ordered draw barriers.
+class RowPool {
+ struct Worker { RowPool* owner=nullptr; SceUID tid=-1, wake=-1; std::atomic<unsigned> jobs{0}, cpu{0xffffffffu}; };
+ std::array<Worker,3> workers{}; SceUID done=-1; unsigned n=0;
+ std::atomic<int> next{0}; std::atomic<bool> stop{false};
+ int end=0; void* context=nullptr; void (*task)(void*,int,int)=nullptr;
+ std::atomic<unsigned> main_jobs{0};
+ void Consume(Worker* w){ for(;;){int lo=next.fetch_add(8,std::memory_order_acq_rel);if(lo>=end)break; task(context,lo,std::min(end,lo+8));if(w)w->jobs.fetch_add(1,std::memory_order_relaxed);else main_jobs.fetch_add(1,std::memory_order_relaxed);} }
+ static int Entry(SceSize size,void* arg){if(size!=sizeof(Worker*))return -1;Worker* w=*static_cast<Worker**>(arg);auto* p=w->owner;w->cpu.store(unsigned(sceKernelGetCpuId()));for(;;){if(sceKernelWaitSema(w->wake,1,nullptr)<0)return -2;if(p->stop.load(std::memory_order_acquire))return 0;w->cpu.store(unsigned(sceKernelGetCpuId()));p->Consume(w);sceKernelSignalSema(p->done,1);} }
+public:
+ void Init(){done=sceKernelCreateSema("scarface_rows_done",0,0,3,nullptr);if(done<0)return;const int masks[]={SCE_KERNEL_CPU_MASK_USER_1,SCE_KERNEL_CPU_MASK_USER_2,SCE_KERNEL_CPU_MASK_SYSTEM};for(int mask:masks){auto& w=workers[n];w.owner=this;w.wake=sceKernelCreateSema("scarface_rows_wake",0,0,1,nullptr);if(w.wake<0)continue;w.tid=sceKernelCreateThread("scarface_raster",Entry,0x10000100,64*1024,0,mask,nullptr);if(w.tid<0){LOGR("[workload] worker mask=%08X rejected rc=%08X",unsigned(mask),unsigned(w.tid));sceKernelDeleteSema(w.wake);w.wake=-1;continue;}Worker* ptr=&w;int rc=sceKernelStartThread(w.tid,sizeof ptr,&ptr);if(rc<0){sceKernelDeleteThread(w.tid);sceKernelDeleteSema(w.wake);w.tid=w.wake=-1;continue;}LOGR("[workload] raster worker=%u requested_mask=%08X actual_mask=%08X tid=%08X",n,unsigned(mask),unsigned(sceKernelGetThreadCpuAffinityMask(w.tid)),unsigned(w.tid));++n;}LOGR("[workload] active raster lanes=%u (fourth core optional; verify actual CPU IDs)",n+1);}
+ ~RowPool(){stop.store(true,std::memory_order_release);for(unsigned i=0;i<n;i++){sceKernelSignalSema(workers[i].wake,1);sceKernelWaitThreadEnd(workers[i].tid,nullptr,nullptr);sceKernelDeleteThread(workers[i].tid);sceKernelDeleteSema(workers[i].wake);}if(done>=0)sceKernelDeleteSema(done);}
+ template<class F> void Run(int lo,int hi,F&& f){if(lo>=hi)return;if(n==0||hi-lo<32){f(lo,hi);return;}context=&f;task=[](void* p,int a,int b){(*static_cast<std::remove_reference_t<F>*>(p))(a,b);};end=hi;next.store(lo,std::memory_order_release);unsigned dispatched=0;for(unsigned i=0;i<n;i++)if(sceKernelSignalSema(workers[i].wake,1)>=0)++dispatched;Consume(nullptr);if(dispatched&&sceKernelWaitSema(done,int(dispatched),nullptr)<0){LOGE("[workload] join failed; abort rather than race target");std::abort();}}
+ void Report(){LOGR("[workload] main_rows_chunks=%u lanes=%u",main_jobs.load(),n+1);for(unsigned i=0;i<n;i++)LOGR("[workload] lane=%u cpu=%u chunks=%u",i+1,workers[i].cpu.load(),workers[i].jobs.load());}
+};
+class RefBackend final:public Backend{
+ SceUID fbmem=-1;uint32_t* fb=nullptr;unsigned slot=0;uint64_t draws=0,skips=0,clears=0,shown=0;unsigned bestBright=0;
+ uint64_t rects=0,lastReport=0;
+ NativeRaster native; RowPool pool; Assembled a;std::vector<Vertex> verts;std::vector<uint8_t> tex;std::array<uint32_t, W> xs{};
+ bool Texture(const State& s,TextureDesc& d){if(!s.textures[0]){d.width=d.height=1;d.linear=false;tex.assign(4,255);return true;}if(!checked(s.textures[0],20)||!Describe(s.textures[0],d)||d.cube||d.depth!=1||d.width>2048||d.height>2048||!d.width||!d.height)return false;
+  const auto h=Format(d.format).host;if(h!=Host::BGRA8&&h!=Host::BC1&&h!=Host::BC2&&h!=Host::BC3){LOG_FIRST(16,"[reference_texture] unsupported format=%02x %ux%u",d.format,d.width,d.height);return false;}
+  auto* src=checked(d.data,LevelSize(d,0));if(!src){LOG_FIRST(16,"[reference_texture] unmapped data=%08x bytes=%u",d.data,LevelSize(d,0));return false;}
+  if(h==Host::BC1||h==Host::BC2||h==Host::BC3){tex.resize(size_t(d.width)*d.height*4);if(h==Host::BC1)vk_tex::DecodeBC1ToRGBA8(src,tex.data(),d.width,d.height);else if(h==Host::BC2)vk_tex::DecodeBC2ToRGBA8(src,tex.data(),d.width,d.height);else vk_tex::DecodeBC3ToRGBA8(src,tex.data(),d.width,d.height);for(size_t j=0;j<tex.size();j+=4)std::swap(tex[j],tex[j+2]);}
+  else{uint32_t pitch=0;const uint32_t* palette=nullptr;if(d.format==0x0b)return false;DecodeLevel(d,0,0,src,palette,tex,pitch);}return tex.size()>=size_t(d.width)*d.height*4;}
+ bool Flat(Image& dst,const DrawBlend& blend,const SolidCombiner& comb){
+    if(blend.test||blend.mask!=0x01010101||a.indices.size()!=6||verts.empty())return false;
+    if(blend.enabled&&(blend.src!=0x302||blend.dst!=0x303||blend.op!=0x8006))return false;
+    scarface::Bounds box;
+    if(!box.measure(verts,a.indices)||!box.rectangle(verts,a.indices))return false;
+    const auto& first=verts[a.indices[0]].c;
+    for(auto i:a.indices)if(verts[i].c!=first)return false;
+    box.clip(dst.d.width,dst.d.height,0);
+    if(box.l>=box.r||box.t>=box.b)return true;
+    auto c=comb.Run(first);
+    uint32_t color=(byte(c[3])<<24)|(byte(c[0])<<16)|(byte(c[1])<<8)|byte(c[2]);
+    unsigned alpha=blend.enabled?color>>24:255;
+    ++rects;
+    if(!alpha)return true;
+    pool.Run(box.t,box.b,[&](int lo,int hi){
+        for(int y=lo;y<hi;y++){
+            auto* line=row(dst,y);
+            if(alpha==255){std::fill(line+box.l,line+box.r,color);continue;}
+            int x=box.l;
+            const auto weight=vdup_n_u8(255-alpha);
+            for(;x+8<=box.r;x+=8){
+                auto* bytes=reinterpret_cast<uint8_t*>(line+x);
+                auto pixels=vld4_u8(bytes);
+                for(unsigned k=0;k<4;k++){
+                    auto src=vdupq_n_u16(((color>>(8*k))&255)*alpha+128);
+                    auto sum=vmlal_u8(src,pixels.val[k],weight);
+                    pixels.val[k]=vshrn_n_u16(vaddq_u16(sum,vshrq_n_u16(sum,8)),8);
+                }
+                vst4_u8(bytes,pixels);
+            }
+            for(;x<box.r;x++){
+                unsigned out=0;
+                for(unsigned k=0;k<32;k+=8)
+                    out|=((((color>>k)&255)*alpha+((line[x]>>k)&255)*(255-alpha)+127)/255)<<k;
+                line[x]=out;
+            }
+        }
+    });
+    return true;
+ }
+ void Triangle(Image& dst,const TextureDesc& td,const Vertex& A,const Vertex& B,const Vertex& C,const DrawBlend& blend,const SolidCombiner& comb,bool solid){float area=edge(A,B,C.x,C.y);if(!std::isfinite(area)||std::abs(area)<1e-6f)return;
+  int x0=std::max(0,int(std::floor(std::min({A.x,B.x,C.x})))),y0=std::max(0,int(std::floor(std::min({A.y,B.y,C.y}))));int x1=std::min(int(dst.d.width)-1,int(std::ceil(std::max({A.x,B.x,C.x})))),y1=std::min(int(dst.d.height)-1,int(std::ceil(std::max({A.y,B.y,C.y}))));
+  const bool flat=solid&&A.c==B.c&&A.c==C.c;const V4 flatColor=flat?comb.Run(A.c):V4{};float inv=1.f/area;pool.Run(y0,y1+1,[&](int lo,int hi){for(int y=lo;y<hi;y++){auto* out=row(dst,y);for(int x=x0;x<=x1;x++){float u=edge(B,C,x+.5f,y+.5f)*inv,v=edge(C,A,x+.5f,y+.5f)*inv,w=1-u-v;if(u<0||v<0||w<0)continue;float tx=A.u*u+B.u*v+C.u*w,ty=A.v*u+B.v*v+C.v*w;if(td.linear){tx/=td.width;ty/=td.height;}if(!std::isfinite(tx)||!std::isfinite(ty))continue;unsigned ix=unsigned(std::clamp(tx,0.f,0.999999f)*td.width),iy=unsigned(std::clamp(ty,0.f,0.999999f)*td.height);const uint8_t* px=&tex[(size_t(iy)*td.width+ix)*4];
+  V4 color;if(solid){if(flat)color=flatColor;else{V4 vc;for(int j=0;j<4;++j)vc[j]=A.c[j]*u+B.c[j]*v+C.c[j]*w;color=comb.Run(vc);}}else{color={px[2]/255.f,px[1]/255.f,px[0]/255.f,px[3]/255.f};}out[x]=blend.Apply(color,out[x]);}}});
+ }
+public:
+ ~RefBackend()override{if(fbmem>=0)sceKernelFreeMemBlock(fbmem);}
+ bool Init(uint32_t w,uint32_t h)override{fbmem=sceKernelAllocMemBlock("scarface-display",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,4u<<20,nullptr);void* p=nullptr;if(fbmem<0||sceKernelGetMemBlockBase(fbmem,&p)<0||!p){LOGE("[display] CDRAM allocation failed %08X",unsigned(fbmem));return false;}fb=static_cast<uint32_t*>(p);pool.Init();bool gxm=native.Init();LOGR("[renderer] native_gxm=%u fallback=reference_cpu",unsigned(gxm));std::fill_n(fb,W*H*2,0xff000000u);LOGR("[renderer=hybrid_gxm][GPU=conditional] guest=%ux%u display=960x544 CDRAM=4MiB screen-space solid combiner and blend state reference",w,h);return true;}
+ void Clear(const State& s,uint32_t n,const uint8_t* rect,uint32_t flags,uint32_t color,float,uint32_t)override{++clears;if(!(flags&kClearTarget))return;Image i;if(!image(s.rt,i))return;uint32_t mask=0;if(flags&0x10)mask|=0xff;if(flags&0x20)mask|=0xff00;if(flags&0x40)mask|=0xff0000;if(flags&0x80)mask|=0xff000000;auto fill=[&](int l,int t,int r,int b){l=std::clamp(l,0,int(i.d.width));r=std::clamp(r,0,int(i.d.width));t=std::clamp(t,0,int(i.d.height));b=std::clamp(b,0,int(i.d.height));for(int y=t;y<b;y++){auto* p=row(i,y);if(mask==0xffffffffu)std::fill(p+l,p+std::max(l,r),color);else for(int x=l;x<r;x++)p[x]=(p[x]&~mask)|(color&mask);}};if(!rect||!n)fill(0,0,i.d.width,i.d.height);else for(unsigned j=0;j<std::min(n,128u);j++){int32_t q[4];memcpy(q,rect+j*16,16);fill(q[0],q[1],q[2],q[3]);}}
+ void Draw(const State& s,uint32_t prim,uint32_t start,uint32_t count,const uint8_t* ip)override{++draws;Image dst;TextureDesc td;
+  // Intentionally restrict to small screen-space passes; full 3D, depth and complex combiner states remain unsupported.
+  if(count>128||!image(s.rt,dst)||!Texture(s,td)||!Assemble(s,prim,start,count,ip,a)||a.topology!=Topology::Triangles||a.vertices.empty()||a.vertex_count>512){++skips;return;}
+  verts.resize(a.vertex_count);unsigned nr=__builtin_popcount(unsigned(a.regs));for(unsigned k=0;k<a.vertex_count;k++){std::array<V4,16> in{};for(auto& v:in)v={0,0,0,1};in[3]={1,1,1,1};unsigned j=0;for(unsigned r=0;r<16;r++)if(a.regs&(1u<<r)){memcpy(in[r].data(),&a.vertices[(size_t(k)*nr+j++)*4],16);}V4 p,t,c;if(a.pretransformed){p=in[0];t=in[9];c=in[3];}else if(s.vs_handle&1){if(!vertex_program(s,in,p,t,c)){++skips;return;}}else{++skips;return;}if(!std::isfinite(p[0])||!std::isfinite(p[1])||std::abs(p[0])>8192||std::abs(p[1])>8192){++skips;return;}verts[k]={p[0],p[1],t[0],t[1],c};}
+  bool solid=!s.textures[0]&&!s.textures[1]&&!s.textures[2]&&!s.textures[3];SolidCombiner comb(s);DrawBlend blend(s);
+  if(solid)LOG_FIRST(12,"[solid_combiner] ps=%08x count=%08x final=%08x/%08x blend=%u src=%x dst=%x mask=%08x",s.ps?s.ps->handle:0,s.ps?s.ps->def[53]:0,s.ps?s.ps->def[8]:0,s.ps?s.ps->def[9]:0,unsigned(blend.enabled),blend.src,blend.dst,blend.mask);
+  if(!(solid&&Flat(dst,blend,comb))&&!native.Draw(dst,td,tex,verts,a,blend,comb,solid)) for(size_t j=0;j+2<a.indices.size();j+=3){unsigned x=a.indices[j],y=a.indices[j+1],z=a.indices[j+2];if(x<verts.size()&&y<verts.size()&&z<verts.size())Triangle(dst,td,verts[x],verts[y],verts[z],blend,comb,solid);}
+  LOG_FIRST(24,"[reference_draw] draw=%llu prim=%u vertices=%u tex=%ux%u fmt=%02x vs=%08x ps_approx=%u target=%ux%u",(unsigned long long)draws,prim,count,td.width,td.height,td.format,s.vs_handle,unsigned(s.ps!=nullptr),dst.d.width,dst.d.height);
+ }
+ void Copy(const Surface& a,const Surface& b,uint32_t n,uint32_t r,uint32_t p,float,float)override{CopySurfaceMemory(a,b,n,r,p);}
+ void Present(const Surface& front)override{uint64_t f=++frames;Image i;if(!image(front,i))return;uint32_t* p=fb+slot*W*H;for(unsigned x=0;x<W;x++)xs[x]=x*i.d.width/W;std::atomic<unsigned> total_nonblack{0},total_bright{0};pool.Run(0,H,[&](int lo,int hi){unsigned nonblack=0,bright=0;for(int y=lo;y<hi;y++){const uint32_t* src=row(i,y*i.d.height/H);for(unsigned x=0;x<W;x++){uint32_t c=src[xs[x]];nonblack+=((c&0xffffff)!=0);bright+=((c&255)>24||((c>>8)&255)>24||((c>>16)&255)>24);p[y*W+x]=0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}}total_nonblack.fetch_add(nonblack,std::memory_order_relaxed);total_bright.fetch_add(bright,std::memory_order_relaxed);});unsigned nonblack=total_nonblack.load(),bright=total_bright.load();
+ SceDisplayFrameBuf b{};b.size=sizeof b;b.base=p;b.pitch=W;b.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;b.width=W;b.height=H;int rc=sceDisplaySetFrameBuf(&b,SCE_DISPLAY_SETBUF_NEXTFRAME);if(rc>=0){++shown;sceDisplayWaitVblankStart();slot^=1;}if(f==1||f%30==0){auto now=sceKernelGetProcessTimeWide();
+ if(lastReport&&now>lastReport)LOGR("[perf] frame=%llu fps_x100=%u flat_rects=%llu",(unsigned long long)f,unsigned((f==30?29ull:30ull)*100000000ull/(now-lastReport)),(unsigned long long)rects);
+ lastReport=now;pool.Report();native.Report();}if(f==1||f%30==0)LOGR("[display] frame=%llu rc=%08X nonblack=%u draws=%llu skipped=%llu clears=%llu shown=%llu",(unsigned long long)f,unsigned(rc),nonblack,(unsigned long long)draws,(unsigned long long)skips,(unsigned long long)clears,(unsigned long long)shown);
+ if(rc>=0&&bright>bestBright+500){bestBright=bright;FILE* fp=fopen("ux0:data/ScarfaceVita/logs/b020-frame.rgba","wb");if(fp){fwrite(p,4,W*H,fp);fclose(fp);LOGR("[display] captured actual framebuffer with %u bright pixels",bright);}}
+ }
+ void Sync(uint32_t,uint32_t)override{}void SyncLate(uint32_t)override{}void Flush()override{}void SetGamma(const uint8_t*)override{}
+};
+} // namespace
+std::unique_ptr<Backend> CreateBackend(){return std::make_unique<RefBackend>();}
+uint64_t HeadlessFrames(){return frames.load();}
+} // namespace gpu

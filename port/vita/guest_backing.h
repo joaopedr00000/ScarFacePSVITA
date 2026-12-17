@@ -7,7 +7,11 @@
 #include <psp2/kernel/sysmem.h>
 #endif
 namespace scarface::vita {
+#ifdef SCARFACE_B020
+constexpr uint32_t kUserBytes=76u<<20, kSystemBytes=8u<<20, kStackBytes=12u<<20;
+#else
 constexpr uint32_t kUserBytes=96u<<20, kSystemBytes=16u<<20, kStackBytes=16u<<20;
+#endif
 constexpr uint32_t kGuestBackingBytes=mem::kPhysicalSize+kUserBytes+kSystemBytes+kStackBytes;
 struct Arena {
     uint32_t va,size; uint8_t* ptr=nullptr;

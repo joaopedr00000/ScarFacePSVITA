@@ -46,11 +46,11 @@ set(RUNTIME
 list(TRANSFORM RUNTIME PREPEND "${SDK}/")
 add_executable(scarface_boot ${GUEST} ${RUNTIME} main.cpp app.cpp input.cpp audio.cpp
   "${ROOT}/src/game/hooks.cpp" "${ROOT}/port/switch/switch_game_info.cpp"
-  "${ROOT}/port/android/kbm_stub.cpp" "${ROOT}/port/android/xnet_stub.cpp" "${ROOT}/port/android/headless_backend.cpp")
+  "${ROOT}/port/android/kbm_stub.cpp" "${ROOT}/port/android/xnet_stub.cpp" reference_backend.cpp)
 target_include_directories(scarface_boot PRIVATE "${SDK}" "${GEN_DIR}" "${ROOT}/src")
-target_compile_definitions(scarface_boot PRIVATE SCARFACE_SEGMENTED_GUEST)
+target_compile_definitions(scarface_boot PRIVATE SCARFACE_SEGMENTED_GUEST SCARFACE_B020 SCARFACE_XBE_SHA1="0e1cedf2ec17bae03741fde479479d866ba72b22")
 target_compile_options(scarface_boot PRIVATE -O2 -marm -mcpu=cortex-a9 -mfpu=neon -fno-strict-aliasing -fexceptions)
-target_link_libraries(scarface_boot PRIVATE pthread SceCtrl_stub SceAudio_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceSysmem_stub m)
-# Deliberately no claim of a functional renderer: boot candidate only.
+target_link_libraries(scarface_boot PRIVATE vita2d pthread SceGxm_stub SceDisplay_stub SceCommonDialog_stub SceAppMgr_stub SceSysmodule_stub SceFiber_stub SceCtrl_stub SceAudio_stub SceIofilemgr_stub SceKernelThreadMgr_stub SceProcessmgr_stub SceSysmem_stub m)
+set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
 vita_create_self(eboot.bin scarface_boot UNSAFE UNCOMPRESSED)
-vita_create_vpk(ScarfaceVita-BootCandidate.vpk SCFVIT006 eboot.bin VERSION 00.06 NAME "Scarface Vita (boot candidate)")
+vita_create_vpk(ScarfaceVita-B020.vpk SCFVIT006 eboot.bin VERSION 00.20 NAME "Scarface Vita (boot candidate)")

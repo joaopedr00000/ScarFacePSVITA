@@ -61,7 +61,7 @@ bool Init() {
     auto b=std::make_unique<scarface::vita::Backing>();
     if(!b->init()){LOGE("[RAM-bound][segmented=on][DMR=unknown] guest backing allocation failed");return false;}
     g_base=b->base();backing=std::move(b);
-    LOGI("[segmented=on][guest_backing=192MiB][DMR=unknown] Xbox address map ready");
+    LOGI("[segmented=on][guest_backing=%uMiB][DMR=unknown] Xbox address map ready",unsigned(scarface::vita::kGuestBackingBytes>>20));
     return true;
 #else
     const uint64_t size = 1ull << 32;
