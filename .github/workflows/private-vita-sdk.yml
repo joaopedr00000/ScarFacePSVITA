@@ -17,7 +17,7 @@ jobs:
           test -x "$VITASDK/bin/arm-vita-eabi-g++"
           mkdir -p /tmp/private-kit
           tar --exclude='./share/doc' --exclude='./share/man' --exclude='./share/samples' -C "$VITASDK" -czf /tmp/private-kit/vitasdk.tar.gz .
-          git archive --format=tar.gz -o /tmp/private-kit/source.tar.gz HEAD
+          git -c safe.directory="$PWD" archive --format=tar.gz -o /tmp/private-kit/source.tar.gz HEAD
           ls -lh /tmp/private-kit
       - uses: actions/upload-artifact@v4
         with:
