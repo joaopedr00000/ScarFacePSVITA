@@ -6,6 +6,7 @@
 
 #include "core/input.h"
 #include "kernel/memory.h"
+#include "cpu/x86_ops.h"
 
 namespace kbm {
 
@@ -44,18 +45,18 @@ bool InVehicleActionMap() {
     if (!base) return false;
     constexpr uint32_t kHeadVA = 0x471468;
     if (!mem::IsCommitted(kHeadVA)) return false;
-    uint32_t node_va = *reinterpret_cast<const uint32_t*>(base + kHeadVA);
+    uint32_t node_va = uint32_t(X86_MEM32(kHeadVA));
     for (int i = 0; i < 32 && node_va != 0; ++i) {
         if (!mem::IsCommitted(node_va) || !mem::IsCommitted(node_va + 0x34)) break;
-        uint8_t active = *(base + node_va + 0x2A);
-        uint32_t next_va = *reinterpret_cast<const uint32_t*>(base + node_va + 0x24);
-        uint32_t name_va = *reinterpret_cast<const uint32_t*>(base + node_va + 0x04);
+        uint8_t active = uint8_t(X86_MEM8(node_va+0x2A));
+        uint32_t next_va = uint32_t(X86_MEM32(node_va+0x24));
+        uint32_t name_va = uint32_t(X86_MEM32(node_va+0x04));
         if (active && name_va != 0 && mem::IsCommitted(name_va)) {
             char name[64] = {};
             for (size_t c = 0; c < sizeof(name) - 1; ++c) {
                 uint32_t char_va = name_va + static_cast<uint32_t>(c);
                 if ((char_va & 0xFFF) == 0 && !mem::IsCommitted(char_va)) break;
-                char ch = static_cast<char>(base[char_va]);
+                char ch = static_cast<char>(uint8_t(X86_MEM8(char_va)));
                 name[c] = ch;
                 if (ch == '\0') break;
             }

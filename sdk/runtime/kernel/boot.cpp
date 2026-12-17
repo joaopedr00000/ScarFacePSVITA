@@ -206,6 +206,9 @@ void Relaunch(const char* exe) {
         LOGE("relaunch: cannot start %s.exe (%lu)", exe, GetLastError());
     }
     std::_Exit(0);
+#elif defined(__vita__)
+    LOGW("[boot][relaunch=off] relaunching into %s is not implemented on Vita",exe);
+    std::_Exit(0);
 #elif defined(__SWITCH__)
     LOGW("relaunch: relaunching into %s is not supported on Switch", exe);
     std::_Exit(0);

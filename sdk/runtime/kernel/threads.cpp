@@ -40,6 +40,7 @@ void SetupGuestBlocks(Thread& t, uint32_t stack_size, uint32_t tls_size) {
     t.stack_size = stack_size;
     t.kpcr = mem::AllocSystem(kKpcrSize, 64);
     t.ethread = mem::AllocSystem(kEthreadSize, 64);
+    if(!t.stack_top||!t.kpcr||!t.ethread){LOGE("[RAM-bound] guest thread allocation failed");logx::Flush();std::abort();}
     // TLS sits at the top of the stack: StackBase + tls_index * 4 must equal TlsData
     t.tls = t.stack_top - tls_size;
     uint32_t k = t.kpcr;
@@ -100,6 +101,8 @@ void NameHostThread(const char* name) {
     using Fn = HRESULT(WINAPI*)(HANDLE, PCWSTR);
     static Fn set = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription")));
     if (set) set(GetCurrentThread(), w);
+#elif defined(__vita__)
+    (void)name; // Vita pthread implementation need not provide pthread_setname_np
 #else
     pthread_setname_np(pthread_self(), name);
 #endif
@@ -119,7 +122,10 @@ void Spawn(std::function<void()> fn) {
 #else
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-#if defined(__SWITCH__)
+#if defined(__vita__)
+    // Native stack budget separate from the Xbox guest stack arena.
+    pthread_attr_setstacksize(&attr, 2u << 20);
+#elif defined(__SWITCH__)
     // the fiber stacks are real heap too; the game's threads need less than 64 MB of address space here
     pthread_attr_setstacksize(&attr, 16u << 20);
 #elif defined(__ANDROID__)

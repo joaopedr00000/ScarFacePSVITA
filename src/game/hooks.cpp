@@ -12,6 +12,17 @@
 #include "core/log.h"
 #include "game/hud_prompts.h"
 #include "kernel/memory.h"
+
+// Translate optional HUD hook accesses through the same ABI as the lifted game.
+static inline uint8_t* HookPtr(uint8_t* host,uint32_t va,size_t n) {
+#ifdef SCARFACE_SEGMENTED_GUEST
+    return scarface::guest::Span(host,va,n);
+#else
+    (void)n;return host+va;
+#endif
+}
+static inline uint8_t& HookByte(uint8_t* host,uint32_t va){return *HookPtr(host,va,1);}
+
 #ifdef SCARFACE_ANDROID_APP
 #include "achievements.h"
 #include "ptbr_loc.h"
@@ -310,7 +321,7 @@ bool EnsureLabel(uint8_t* mem_base, KeyPrompt& p, uint32_t context) {
     uint32_t bytes = uint32_t((label.size() + 1) * sizeof(char16_t));
     uint32_t span = (bytes + 3) & ~3u;
     if (g_prompt_cursor + span > g_prompt_base + kPromptPage) return false;
-    std::memcpy(mem_base + g_prompt_cursor, label.c_str(), bytes);
+    std::memcpy(HookPtr(mem_base,g_prompt_cursor,bytes), label.c_str(), bytes);
     va = g_prompt_cursor;
     g_prompt_cursor += span;
     return true;
@@ -319,7 +330,7 @@ bool EnsureLabel(uint8_t* mem_base, KeyPrompt& p, uint32_t context) {
 bool TokenEquals(uint8_t* mem_base, uint32_t token, const char* expected) {
     for (uint32_t i = 0; i <= 64; ++i) {
         char want = expected[i];
-        uint8_t got = mem_base[token + i];
+        uint8_t got = HookByte(mem_base,token + i);
         if (want == '\0') return got == '\0';
         if (got != uint8_t(want)) return false;
     }
@@ -341,10 +352,10 @@ uint32_t CopyWideSource(uint8_t* mem_base, uint32_t wide) {
     uint32_t base = SourcePage();
     if (!base) return 0;
     uint32_t slot = g_source_depth & 7;
-    uint8_t* dst = mem_base + base + slot * kSourceSlot;
+    uint8_t* dst = HookPtr(mem_base,base+slot*kSourceSlot,kSourceSlot);
     uint32_t copied = 0;
     for (; copied < kSourceSlot - 1; ++copied) {
-        uint16_t ch = *reinterpret_cast<const uint16_t*>(mem_base + wide + copied * 2);
+        uint16_t ch = *reinterpret_cast<const uint16_t*>(HookPtr(mem_base,wide+copied*2,2));
         if (!ch) break;
         dst[copied] = ch < 128 ? uint8_t(ch) : '?';
     }
@@ -382,7 +393,7 @@ void RunDiagnosticScriptCommand(X86Context& ctx, uint8_t* base) {
         LOGE("diagnostic: no scratch page for script command '%s'", command);
         return;
     }
-    std::memcpy(base + page, command, length);
+    std::memcpy(HookPtr(base,page,length),command,length);
 
     X86Context saved = ctx;
     X86_PUSH32(0);             // object argument; debug save entries use 0
@@ -414,11 +425,11 @@ bool SourceContains(uint8_t* mem_base, uint32_t src, const char* needle, bool in
         return x == y;
     };
     for (uint32_t i = 0; i < 1024; ++i) {
-        uint8_t c = mem_base[src + i];
+        uint8_t c = HookByte(mem_base,src + i);
         if (!c) return false;
         if (!eq(c, needle[0])) continue;
         uint32_t j = 1;
-        while (needle[j] && eq(mem_base[src + i + j], needle[j])) ++j;
+        while (needle[j] && eq(HookByte(mem_base,src + i + j), needle[j])) ++j;
         if (!needle[j]) return true;
     }
     return false;
@@ -523,7 +534,7 @@ uint32_t KeyPrefixSlot() {
 }
 
 uint16_t& WideAt(uint8_t* mem_base, uint32_t wide, uint32_t index) {
-    return *reinterpret_cast<uint16_t*>(mem_base + wide + index * sizeof(char16_t));
+    return *reinterpret_cast<uint16_t*>(HookPtr(mem_base,wide+index*sizeof(char16_t),2));
 }
 
 bool WideUnitReadable(uint32_t wide, uint32_t index) {
@@ -685,9 +696,9 @@ constexpr uint32_t kNoAsciiMatch = 0xFFFFFFFFu;
 uint32_t FindAsciiText(uint8_t* mem_base, uint32_t src, const char* text) {
     if (!mem_base || !src || !text || !text[0] || !mem::IsCommitted(src)) return kNoAsciiMatch;
     for (uint32_t i = 0; i < 128; ++i) {
-        if (!mem_base[src + i]) break;
+        if (!HookByte(mem_base,src + i)) break;
         uint32_t j = 0;
-        while (text[j] && UpperAscii(static_cast<char>(mem_base[src + i + j])) == UpperAscii(text[j])) ++j;
+        while (text[j] && UpperAscii(static_cast<char>(HookByte(mem_base,src + i + j))) == UpperAscii(text[j])) ++j;
         if (!text[j]) return i;
     }
     return kNoAsciiMatch;
@@ -709,9 +720,9 @@ void RemoveTurnFromShuffleAscii(uint8_t* mem_base, uint32_t src) {
     uint32_t at = FindAsciiText(mem_base, src, "TURN SHUFFLE");
     if (at == kNoAsciiMatch) return;
     uint32_t length = 0;
-    while (length < 255 && mem_base[src + length]) ++length;
+    while (length < 255 && HookByte(mem_base,src + length)) ++length;
     if (at + 5 > length) return;
-    for (uint32_t i = at + 5; i <= length; ++i) mem_base[src + i - 5] = mem_base[src + i];
+    for (uint32_t i = at + 5; i <= length; ++i) HookByte(mem_base,src + i - 5) = HookByte(mem_base,src + i);
 }
 
 bool IsMusicPromptWide(uint8_t* mem_base, uint32_t wide) {
@@ -722,8 +733,8 @@ bool IsMusicPromptAscii(uint8_t* mem_base, uint32_t src) {
     if (!mem_base || !src || !mem::IsCommitted(src)) return false;
     auto equals = [&](const char* text) {
         for (uint32_t i = 0; text[i]; ++i)
-            if (UpperAscii(static_cast<char>(mem_base[src + i])) != UpperAscii(text[i])) return false;
-        return mem_base[src + std::strlen(text)] == 0;
+            if (UpperAscii(static_cast<char>(HookByte(mem_base,src + i))) != UpperAscii(text[i])) return false;
+        return HookByte(mem_base,src + std::strlen(text)) == 0;
     };
     return equals("PLAY") || equals("STOP") || IsShufflePromptAscii(mem_base, src) ||
            AsciiStartsWith(mem_base, src, "TAPE_PLAYER_ADD");
@@ -768,14 +779,14 @@ uint32_t InjectedPrefixLengthAscii(uint8_t* mem_base, uint32_t src) {
     for (const char16_t* prefix : kGenericInjectedPrefixes) {
         uint32_t units = 0;
         while (prefix[units]) {
-            if (mem_base[src + units] != static_cast<uint8_t>(prefix[units])) break;
+            if (HookByte(mem_base,src + units) != static_cast<uint8_t>(prefix[units])) break;
             ++units;
         }
         if (prefix[units] == 0) return units;
     }
     uint32_t shuffle_units = 0;
     while (kShufflePrefix[shuffle_units]) {
-        if (mem_base[src + shuffle_units] != static_cast<uint8_t>(kShufflePrefix[shuffle_units])) break;
+        if (HookByte(mem_base,src + shuffle_units) != static_cast<uint8_t>(kShufflePrefix[shuffle_units])) break;
         ++shuffle_units;
     }
     if (kShufflePrefix[shuffle_units] == 0 && IsShufflePromptAscii(mem_base, src)) return shuffle_units;
@@ -805,7 +816,7 @@ uint32_t PrefixedPromptString(uint8_t* mem_base, uint32_t wide, const char16_t* 
     if (!length) return 0;
     uint32_t dst = KeyPrefixSlot();
     if (!dst) return 0;
-    char16_t* out = reinterpret_cast<char16_t*>(mem_base + dst);
+    char16_t* out = reinterpret_cast<char16_t*>(HookPtr(mem_base,dst,kKeyPrefixUnits*sizeof(char16_t)));
     uint32_t n = 0;
     while (prefix[n]) {
         out[n] = prefix[n];
@@ -841,14 +852,14 @@ uint32_t AsciiPrefixSlot() {
 uint32_t PrefixedAsciiString(uint8_t* mem_base, uint32_t src, const char16_t* prefix) {
     uint32_t dst = AsciiPrefixSlot();
     if (!dst) return 0;
-    uint8_t* out = mem_base + dst;
+    uint8_t* out = HookPtr(mem_base,dst,kAsciiPrefixUnits);
     uint32_t n = 0;
     while (prefix[n]) {
         out[n] = static_cast<uint8_t>(prefix[n]);
         ++n;
     }
     for (uint32_t i = 0; n + i < kAsciiPrefixUnits - 1; ++i) {
-        uint8_t ch = mem_base[src + i];
+        uint8_t ch = HookByte(mem_base,src + i);
         out[n + i] = ch;
         if (!ch) break;
     }
@@ -879,7 +890,7 @@ uint32_t StripSlot() {
 uint32_t UnprefixedPromptString(uint8_t* mem_base, uint32_t wide, uint32_t units) {
     uint32_t dst = StripSlot();
     if (!dst) return 0;
-    char16_t* out = reinterpret_cast<char16_t*>(mem_base + dst);
+    char16_t* out = reinterpret_cast<char16_t*>(HookPtr(mem_base,dst,kStripSlotBytes));
     for (uint32_t i = 0; i < kStripUnits - 1; ++i) {
         uint16_t ch = WideAt(mem_base, wide, i + units);
         out[i] = static_cast<char16_t>(ch);
@@ -892,9 +903,9 @@ uint32_t UnprefixedPromptString(uint8_t* mem_base, uint32_t wide, uint32_t units
 uint32_t UnprefixedAsciiString(uint8_t* mem_base, uint32_t src, uint32_t units) {
     uint32_t dst = StripSlot();
     if (!dst) return 0;
-    uint8_t* out = mem_base + dst;
+    uint8_t* out = HookPtr(mem_base,dst,kStripSlotBytes);
     for (uint32_t i = 0; i < kStripUnits - 1; ++i) {
-        uint8_t ch = mem_base[src + i + units];
+        uint8_t ch = HookByte(mem_base,src + i + units);
         out[i] = ch;
         if (!ch) break;
     }
@@ -937,13 +948,13 @@ uint32_t CopyAsciiWideVariant(uint8_t* mem_base, uint32_t src) {
     uint32_t length = 0;
     for (; length < kTextVariantUnits; ++length) {
         if (!mem::IsCommitted(src + length)) return 0;
-        if (!mem_base[src + length]) break;
+        if (!HookByte(mem_base,src + length)) break;
     }
     if (length == kTextVariantUnits) return 0;
     uint32_t dst = TextVariantSlot();
     if (!dst) return 0;
     for (uint32_t i = 0; i <= length; ++i) {
-        uint8_t ch = mem_base[src + i];
+        uint8_t ch = HookByte(mem_base,src + i);
         WideAt(mem_base, dst, i) = ch < 128 ? ch : '?';
     }
     return dst;
@@ -1143,7 +1154,7 @@ void ApplyHudDeviceText(bool key_prompts) {
     for (ManagedText& entry : g_managed_text) {
         if (!entry.buffer) continue;
         if (!mem::IsCommitted(entry.object) || !mem::IsCommitted(entry.buffer) ||
-            *reinterpret_cast<uint32_t*>(mem_base + entry.object) != 0x3D4F7Cu) {
+            *reinterpret_cast<uint32_t*>(HookPtr(mem_base,entry.object,4)) != 0x3D4F7Cu) {
             entry = {};
             continue;
         }
@@ -1225,7 +1236,7 @@ void UnprefixExpandedString(uint8_t* mem_base, uint32_t wide, uint32_t capacity)
 bool AsciiStartsWith(uint8_t* mem_base, uint32_t src, const char* ascii) {
     if (!mem_base || !src || !ascii) return false;
     for (uint32_t i = 0; ascii[i]; ++i) {
-        if (UpperAscii(static_cast<char>(mem_base[src + i])) != UpperAscii(ascii[i])) return false;
+        if (UpperAscii(static_cast<char>(HookByte(mem_base,src + i))) != UpperAscii(ascii[i])) return false;
     }
     return true;
 }
@@ -1239,7 +1250,7 @@ bool AsciiRangeContains(uint8_t* mem_base, uint32_t src, uint32_t count, const c
     if (length > count) return false;
     for (uint32_t i = 0; i + length <= count; ++i) {
         uint32_t j = 0;
-        while (j < length && UpperAscii(static_cast<char>(mem_base[src + i + j])) == UpperAscii(text[j])) ++j;
+        while (j < length && UpperAscii(static_cast<char>(HookByte(mem_base,src + i + j))) == UpperAscii(text[j])) ++j;
         if (j == length) return true;
     }
     return false;

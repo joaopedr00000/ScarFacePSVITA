@@ -53,7 +53,8 @@
 
 namespace {
 
-std::vector<uintptr_t> g_table_raw;  // bit 0 = continuation flag, upper bits = X86Func*
+std::vector<uintptr_t> g_table_raw;
+std::vector<uint8_t> g_continuation_bits; // separate from ARM/Thumb function pointer bits
 const uintptr_t* g_table_ptr = nullptr;
 uint32_t g_lo = 0, g_hi = 0, g_span = 0;
 #ifdef _WIN32
@@ -118,12 +119,13 @@ void Init() {
 #endif
     g_span = g_hi - g_lo;
     g_table_raw.assign(g_span, 0);
+    g_continuation_bits.assign((size_t(g_span)+7)/8,0);
     size_t n = 0;
     for (const X86FuncMapping* m = g_mappings; m->host; m++, n++)
         if (m->guest >= g_lo && m->guest < g_hi)
             g_table_raw[m->guest - g_lo] = reinterpret_cast<uintptr_t>(m->host);
     for (const uint32_t* c = g_continuations; *c; c++)
-        if (*c >= g_lo && *c < g_hi) g_table_raw[*c - g_lo] |= uintptr_t(1);
+        if (*c >= g_lo && *c < g_hi) {const uint32_t off=*c-g_lo;g_continuation_bits[off>>3]|=uint8_t(1u<<(off&7));}
     g_table_ptr = g_table_raw.data();
     LOGI("dispatch: %zu functions over %08X..%08X", n, g_lo, g_hi);
 }
@@ -131,7 +133,7 @@ void Init() {
 X86Func* Find(uint32_t guest) {
     const uint32_t off = guest - g_lo;
     if (__builtin_expect(off < g_span, 1))
-        return reinterpret_cast<X86Func*>(g_table_ptr[off] & ~uintptr_t(1));
+        return reinterpret_cast<X86Func*>(g_table_ptr[off]);
     return nullptr;
 }
 
@@ -164,11 +166,12 @@ void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     const uint32_t off = target - g_lo;
     if (__builtin_expect(off < g_span, 1)) {
         const uintptr_t entry = g_table_ptr[off];
-        if (__builtin_expect((entry & 1u) == 0 && entry != 0, 1)) {
+        const bool continuation=(g_continuation_bits[off>>3]>>(off&7))&1u;
+        if (__builtin_expect(!continuation && entry != 0, 1)) {
             reinterpret_cast<X86Func*>(entry)(ctx, base);
             return;
         }
-        if (entry & 1u) throw X86Resume{target, ctx.esp};
+        if (continuation) throw X86Resume{target, ctx.esp};
     }
     if (target >= kKernelThunkBase && target < kKernelThunkBase + 400 * 4) {
         x86_kernel(ctx, base, (target - kKernelThunkBase) / 4);
@@ -204,7 +207,9 @@ void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
 
 void x86_resume(X86Context& ctx, uint8_t* base, const X86Resume& r) {
     ctx.esp = r.esp;
-    dispatch::Find(r.target)(ctx, base);
+    auto* fn=dispatch::Find(r.target);
+    if(!fn){x86_trap(ctx,r.target,"missing continuation");return;}
+    fn(ctx, base);
 }
 
 void x86_kernel(X86Context& ctx, uint8_t* base, uint32_t ordinal) {

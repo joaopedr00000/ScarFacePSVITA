@@ -28,7 +28,7 @@ static auto g_last_flush = g_start;
 // XBE_VERBOSE=1 in a release build keeps the Info and Warn lines too, for finding where a game stops. The Switch has
 // no console and the SD log is the only diagnostic channel, so there it is always on.
 bool kVerbose = [] {
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
     return true;
 #else
     const char* v = std::getenv("XBE_VERBOSE");
@@ -87,7 +87,7 @@ void Write(Level lv, const char* fmt, ...) {
     n = std::min(n, int(sizeof(line)) - 1);
     if (g_file) {
         std::fwrite(line, 1, size_t(n), g_file);
-#ifdef __SWITCH__
+#if defined(__SWITCH__) || defined(__vita__)
         // Keep the tail on the SD card: a hard hang or reset would otherwise lose everything in the stdio buffer.
         // The first 15 s flush every line; afterwards at most once a second (warn/error always flush at once).
         const auto now = std::chrono::steady_clock::now();
