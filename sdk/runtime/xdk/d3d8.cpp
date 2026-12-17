@@ -643,6 +643,7 @@ void ApplyRenderTarget(X86Context& ctx, uint32_t rt, uint32_t zs) {
     AddRef(ctx, rt);
     uint32_t old_rt = Dev(kDevRenderTarget);
     uint32_t old_zs = Dev(kDevDepth);
+    if(g_backend && (old_rt!=rt||old_zs!=zs))g_backend->Flush();
     SetDev(kDevRenderTarget, rt);
     SetDev(kDevDepth, zs);
     AddRef(ctx, zs);
