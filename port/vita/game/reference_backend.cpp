@@ -2,6 +2,7 @@
 #include "nv2a_ilu.h"
 #include "nv2a_combiner.h"
 #include "gxm_chunks.h"
+#include "core/vita_profile.h"
 // Initial correctness-oriented software backend for the title's screen-space draws.
 // Unsupported states are counted and skipped, not represented as completed 3D rendering.
 #include <psp2/display.h>
@@ -141,22 +142,30 @@ public:
 
 // Dynamic row workload: disjoint target rows, immutable source, ordered draw barriers.
 class RowPool {
- struct Worker { RowPool* owner=nullptr; SceUID tid=-1, wake=-1; std::atomic<unsigned> jobs{0}, cpu{0xffffffffu}; };
+ struct Worker { RowPool* owner=nullptr; SceUID tid=-1, wake=-1; std::atomic<unsigned> jobs{0}, cpu{0xffffffffu}, seen_cpus{0}, rows{0}; std::atomic<uint64_t> work_us{0}; };
  std::array<Worker,3> workers{}; SceUID done=-1; unsigned n=0;
  std::atomic<int> next{0}; std::atomic<bool> stop{false};
  int end=0; void* context=nullptr; void (*task)(void*,int,int)=nullptr;
- std::atomic<unsigned> main_jobs{0};
- void Consume(Worker* w){ for(;;){int lo=next.fetch_add(8,std::memory_order_acq_rel);if(lo>=end)break; task(context,lo,std::min(end,lo+8));if(w)w->jobs.fetch_add(1,std::memory_order_relaxed);else main_jobs.fetch_add(1,std::memory_order_relaxed);} }
- static int Entry(SceSize size,void* arg){if(size!=sizeof(Worker*))return -1;Worker* w=*static_cast<Worker**>(arg);auto* p=w->owner;w->cpu.store(unsigned(sceKernelGetCpuId()));for(;;){if(sceKernelWaitSema(w->wake,1,nullptr)<0)return -2;if(p->stop.load(std::memory_order_acquire))return 0;w->cpu.store(unsigned(sceKernelGetCpuId()));p->Consume(w);sceKernelSignalSema(p->done,1);} }
+ std::atomic<unsigned> main_jobs{0},main_rows{0}; uint64_t join_us=0; unsigned last_jobs[4]{},last_rows[4]{};
+ void Consume(Worker* w){ for(;;){int lo=next.fetch_add(8,std::memory_order_acq_rel);if(lo>=end)break; const int hi=std::min(end,lo+8);task(context,lo,hi);if(w){w->jobs.fetch_add(1,std::memory_order_relaxed);w->rows.fetch_add(hi-lo,std::memory_order_relaxed);}else{main_jobs.fetch_add(1,std::memory_order_relaxed);main_rows.fetch_add(hi-lo,std::memory_order_relaxed);}} }
+ static int Entry(SceSize size,void* arg){if(size!=sizeof(Worker*))return -1;Worker* w=*static_cast<Worker**>(arg);auto* p=w->owner;w->cpu.store(unsigned(sceKernelGetCpuId()));for(;;){if(sceKernelWaitSema(w->wake,1,nullptr)<0)return -2;if(p->stop.load(std::memory_order_acquire))return 0;const unsigned cpu=unsigned(sceKernelGetCpuId());w->cpu.store(cpu);if(cpu<4)w->seen_cpus.fetch_or(1u<<cpu);const auto t=sceKernelGetProcessTimeWide();p->Consume(w);w->work_us.fetch_add(sceKernelGetProcessTimeWide()-t,std::memory_order_relaxed);sceKernelSignalSema(p->done,1);} }
 public:
  void Init(){done=sceKernelCreateSema("scarface_rows_done",0,0,3,nullptr);if(done<0)return;const int masks[]={SCE_KERNEL_CPU_MASK_USER_1,SCE_KERNEL_CPU_MASK_USER_2,SCE_KERNEL_CPU_MASK_SYSTEM};for(int mask:masks){auto& w=workers[n];w.owner=this;w.wake=sceKernelCreateSema("scarface_rows_wake",0,0,1,nullptr);if(w.wake<0)continue;w.tid=sceKernelCreateThread("scarface_raster",Entry,0x10000100,64*1024,0,mask,nullptr);if(w.tid<0){LOGR("[workload] worker mask=%08X rejected rc=%08X",unsigned(mask),unsigned(w.tid));sceKernelDeleteSema(w.wake);w.wake=-1;continue;}Worker* ptr=&w;int rc=sceKernelStartThread(w.tid,sizeof ptr,&ptr);if(rc<0){sceKernelDeleteThread(w.tid);sceKernelDeleteSema(w.wake);w.tid=w.wake=-1;continue;}LOGR("[workload] raster worker=%u requested_mask=%08X actual_mask=%08X tid=%08X",n,unsigned(mask),unsigned(sceKernelGetThreadCpuAffinityMask(w.tid)),unsigned(w.tid));++n;}LOGR("[workload] active raster lanes=%u (fourth core optional; verify actual CPU IDs)",n+1);}
  ~RowPool(){stop.store(true,std::memory_order_release);for(unsigned i=0;i<n;i++){sceKernelSignalSema(workers[i].wake,1);sceKernelWaitThreadEnd(workers[i].tid,nullptr,nullptr);sceKernelDeleteThread(workers[i].tid);sceKernelDeleteSema(workers[i].wake);}if(done>=0)sceKernelDeleteSema(done);}
- template<class F> void Run(int lo,int hi,F&& f){if(lo>=hi)return;if(n==0||hi-lo<32){f(lo,hi);return;}context=&f;task=[](void* p,int a,int b){(*static_cast<std::remove_reference_t<F>*>(p))(a,b);};end=hi;next.store(lo,std::memory_order_release);unsigned dispatched=0;for(unsigned i=0;i<n;i++)if(sceKernelSignalSema(workers[i].wake,1)>=0)++dispatched;Consume(nullptr);if(dispatched&&sceKernelWaitSema(done,int(dispatched),nullptr)<0){LOGE("[workload] join failed; abort rather than race target");std::abort();}}
- void Report(){LOGR("[workload] main_rows_chunks=%u lanes=%u",main_jobs.load(),n+1);for(unsigned i=0;i<n;i++)LOGR("[workload] lane=%u cpu=%u chunks=%u",i+1,workers[i].cpu.load(),workers[i].jobs.load());}
+ template<class F> void Run(int lo,int hi,F&& f){if(lo>=hi)return;if(n==0||hi-lo<32){f(lo,hi);main_jobs.fetch_add(1,std::memory_order_relaxed);main_rows.fetch_add(hi-lo,std::memory_order_relaxed);return;}context=&f;task=[](void* p,int a,int b){(*static_cast<std::remove_reference_t<F>*>(p))(a,b);};end=hi;next.store(lo,std::memory_order_release);unsigned dispatched=0;for(unsigned i=0;i<n;i++)if(sceKernelSignalSema(workers[i].wake,1)>=0)++dispatched;Consume(nullptr);const auto join_start=sceKernelGetProcessTimeWide();if(dispatched&&sceKernelWaitSema(done,int(dispatched),nullptr)<0){LOGE("[workload] join failed; abort rather than race target");std::abort();}join_us+=sceKernelGetProcessTimeWide()-join_start;}
+ void Report(){
+  const unsigned mj=main_jobs.load(),mr=main_rows.load();
+  LOGR("[workload] lane=0 chunks_delta=%u rows_delta=%u chunks_total=%u lanes=%u join_window_us=%llu",mj-last_jobs[0],mr-last_rows[0],mj,n+1,(unsigned long long)join_us);
+  last_jobs[0]=mj;last_rows[0]=mr;join_us=0;
+  for(unsigned i=0;i<n;i++){auto& w=workers[i];const unsigned j=w.jobs.load(),r=w.rows.load();
+   LOGR("[workload] lane=%u actual_cpu=%u seen_cpu_mask=%x affinity=%08x chunks_delta=%u rows_delta=%u chunks_total=%u work_wall_us_total=%llu",i+1,w.cpu.load(),w.seen_cpus.load(),unsigned(sceKernelGetThreadCpuAffinityMask(w.tid)),j-last_jobs[i+1],r-last_rows[i+1],j,(unsigned long long)w.work_us.load());
+   last_jobs[i+1]=j;last_rows[i+1]=r;
+  }
+ }
 };
 class RefBackend final:public Backend{
  SceUID fbmem=-1;uint32_t* fb=nullptr;unsigned slot=0;uint64_t draws=0,skips=0,clears=0,shown=0;unsigned bestBright=0;
- uint64_t rects=0,lastReport=0;
+ uint64_t rects=0,lastReport=0,lastShownTime=0,lastDraws=0,lastSkips=0,lastClears=0,lastReadOps=0,lastReadBytes=0,lastSmallReads=0,lastReadUs=0,lastLockUs=0; scarface::profile::FrameWindow frameWindow;
  // Render-thread-only interval counters: every draw has exactly one terminal outcome.
  enum Reject { CountLimit, Target, TextureInput, Assembly, TopologyLimit, VertexProgram, VertexLayout, VertexRange, RejectCount };
  uint64_t rejected[RejectCount]{}, formats[256]{}, linear_tex=0, swizzled_tex=0;
@@ -250,7 +259,18 @@ public:
  }
  void Copy(const Surface& a,const Surface& b,uint32_t n,uint32_t r,uint32_t p,float,float)override{CopySurfaceMemory(a,b,n,r,p);}
  void Present(const Surface& front)override{uint64_t f=++frames;Image i;if(!image(front,i))return;uint64_t copy_begin=sceKernelGetProcessTimeWide();uint32_t* p=fb+slot*W*H;for(unsigned x=0;x<W;x++)xs[x]=x*i.d.width/W;std::atomic<unsigned> total_nonblack{0},total_bright{0};pool.Run(0,H,[&](int lo,int hi){unsigned nonblack=0,bright=0;for(int y=lo;y<hi;y++){const uint32_t* src=row(i,y*i.d.height/H);for(unsigned x=0;x<W;x++){uint32_t c=src[xs[x]];nonblack+=((c&0xffffff)!=0);bright+=((c&255)>24||((c>>8)&255)>24||((c>>16)&255)>24);p[y*W+x]=0xff000000u|((c&255)<<16)|(c&0xff00)|((c>>16)&255);}}total_nonblack.fetch_add(nonblack,std::memory_order_relaxed);total_bright.fetch_add(bright,std::memory_order_relaxed);});unsigned nonblack=total_nonblack.load(),bright=total_bright.load();present_copy_us+=sceKernelGetProcessTimeWide()-copy_begin;
- SceDisplayFrameBuf b{};b.size=sizeof b;b.base=p;b.pitch=W;b.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;b.width=W;b.height=H;int rc=sceDisplaySetFrameBuf(&b,SCE_DISPLAY_SETBUF_NEXTFRAME);if(rc>=0){++shown;{PathTimer t(present_wait_us);sceDisplayWaitVblankStart();}slot^=1;}if(f==1||f%30==0){auto now=sceKernelGetProcessTimeWide();
+ SceDisplayFrameBuf b{};b.size=sizeof b;b.base=p;b.pitch=W;b.pixelformat=SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;b.width=W;b.height=H;int rc=sceDisplaySetFrameBuf(&b,SCE_DISPLAY_SETBUF_NEXTFRAME);if(rc>=0){++shown;{PathTimer t(present_wait_us);sceDisplayWaitVblankStart();}slot^=1;
+ const uint64_t now=sceKernelGetProcessTimeWide();
+ if(lastShownTime&&now>lastShownTime)frameWindow.Add(now-lastShownTime);
+ lastShownTime=now;
+ }
+ if(f==1||f%30==0){auto now=sceKernelGetProcessTimeWide();
+ const auto stat=frameWindow.Stats();auto& io=scarface::profile::io;
+ const auto reads=io.reads.load(),bytes=io.bytes.load(),small=io.small.load(),rdus=io.read_us.load(),lkus=io.lock_us.load();
+ const uint64_t elapsed=lastReport&&now>lastReport?now-lastReport:0;
+ LOGR("[profile] frame=%llu shown=%llu time_us=%llu samples=%u mean_us=%llu p95_us=%llu p99_us=%llu max_us=%llu window_us=%llu draws_delta=%llu clears_delta=%llu skipped_draws_delta=%llu read_ops_delta=%llu read_bytes_delta=%llu small_reads_delta=%llu io_read_wall_us_delta=%llu io_lock_wall_us_delta=%llu",
+ (unsigned long long)f,(unsigned long long)shown,(unsigned long long)now,unsigned(stat.samples),(unsigned long long)stat.mean,(unsigned long long)stat.p95,(unsigned long long)stat.p99,(unsigned long long)stat.max,(unsigned long long)elapsed,(unsigned long long)(draws-lastDraws),(unsigned long long)(clears-lastClears),(unsigned long long)(skips-lastSkips),(unsigned long long)(reads-lastReadOps),(unsigned long long)(bytes-lastReadBytes),(unsigned long long)(small-lastSmallReads),(unsigned long long)(rdus-lastReadUs),(unsigned long long)(lkus-lastLockUs));
+ lastDraws=draws;lastClears=clears;lastSkips=skips;lastReadOps=reads;lastReadBytes=bytes;lastSmallReads=small;lastReadUs=rdus;lastLockUs=lkus;
  if(lastReport&&now>lastReport)LOGR("[perf] frame=%llu fps_x100=%u flat_rects=%llu",(unsigned long long)f,unsigned((f==30?29ull:30ull)*100000000ull/(now-lastReport)),(unsigned long long)rects);
  lastReport=now;pool.Report();native.Report();ReportPaths(f);}if(f==1||f%30==0)LOGR("[display] frame=%llu rc=%08X nonblack=%u draws=%llu skipped=%llu clears=%llu shown=%llu",(unsigned long long)f,unsigned(rc),nonblack,(unsigned long long)draws,(unsigned long long)skips,(unsigned long long)clears,(unsigned long long)shown);
  if(rc>=0&&bright>bestBright+500){bestBright=bright;FILE* fp=fopen("ux0:data/ScarfaceVita/logs/b020-frame.rgba","wb");if(fp){fwrite(p,4,W*H,fp);fclose(fp);LOGR("[display] captured actual framebuffer with %u bright pixels",bright);}}

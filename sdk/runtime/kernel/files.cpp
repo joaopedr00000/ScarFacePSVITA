@@ -15,6 +15,9 @@
 #include "kernel/disc.h"
 #include "kernel/kernel.h"
 #include "kernel/exports.h"
+#ifdef __vita__
+#include "core/vita_profile.h"
+#endif
 
 namespace fs = std::filesystem;
 
@@ -608,7 +611,13 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
     if (!f || (!f->fp && !f->entry)) return kInvalidHandle;
     if (write && f->entry) return kAccessDenied;
     ResetEvent(*f);
+#ifdef __vita__
+    const auto wait_start=std::chrono::steady_clock::now();
+#endif
     std::lock_guard<std::mutex> lock(f->io);
+#ifdef __vita__
+    const auto io_start=std::chrono::steady_clock::now();
+#endif
     uint64_t pos = Offset(*f, off);
     // seek on every transfer: it also flushes this handle's pending writes and drops stale read-ahead before the read
     if (f->fp) Seek(f->fp, pos);
@@ -623,6 +632,12 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
         if (done < chunk) break;
     }
     f->pos = pos + n;
+#ifdef __vita__
+    if(!write){
+        using namespace std::chrono;
+        scarface::profile::io.Record(len,n,uint64_t(duration_cast<microseconds>(steady_clock::now()-io_start).count()),uint64_t(duration_cast<microseconds>(io_start-wait_start).count()));
+    }
+#endif
     bool save = IsSaveName(f->xbox);
     if (write) {
         f->size = std::max<uint64_t>(f->size, pos + n);

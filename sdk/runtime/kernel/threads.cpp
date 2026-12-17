@@ -5,6 +5,10 @@
 #include <memory>
 
 #include "kernel/kernel.h"
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#include "core/vita_profile.h"
+#endif
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -71,6 +75,9 @@ void InitContext(Thread& t, X86Context& ctx) {
     ctx.mxcsr = 0x1F80;  // SSE exceptions masked, round to nearest
     ctx.thread_handle = 0;
     t.ctx = &ctx;
+#ifdef __vita__
+    t.native_tid.store(sceKernelGetThreadId(),std::memory_order_release);
+#endif
     LOGI("thread %X context: esp %08X fs %08X", t.id, ctx.esp, ctx.fs_base);
 }
 
@@ -165,6 +172,17 @@ std::vector<ThreadRef> Threads() {
 void DumpThreads() {
     static const char* kTypes[] = {"event", "semaphore", "mutant", "timer", "thread", "file", "symlink", "device", "queue", "object"};
     for (const ThreadRef& t : Threads()) {
+#ifdef __vita__
+        const auto tid=t->native_tid.load(std::memory_order_acquire);
+        if(tid>=0){
+            SceKernelThreadInfo info{};info.size=sizeof info;
+            const int rc=sceKernelGetThreadInfo(tid,&info);
+            const int free=sceKernelGetThreadStackFreeSize(tid);
+            const bool valid=rc>=0&&scarface::profile::ValidStackFree(free,info.stackSize);
+            if(valid)LOGR("[thread_budget] id=%X tid=%08X native_stack_free=%d stack_size=%d stack_base=%p actual_cpu=%d last_cpu=%d affinity=%08X",t->id,unsigned(tid),free,info.stackSize,info.stack,info.currentCpuId,info.lastExecutedCpuId,unsigned(info.currentCpuAffinityMask));
+            else LOGR("[thread_budget] id=%X tid=%08X native_stack_free=unavailable raw=%08X info_rc=%08X stack_size=%d stack_base=%p",t->id,unsigned(tid),unsigned(free),unsigned(rc),info.stackSize,info.stack);
+        }
+#endif
         uint32_t wait = t->wait_type.load(std::memory_order_relaxed);
         const char* what = "running";
         if (wait == 0xFE) what = "sleeping";

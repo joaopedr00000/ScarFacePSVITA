@@ -1,6 +1,7 @@
 #include "nv2a_ilu.h"
 #include "nv2a_combiner.h"
 #include "gxm_chunks.h"
+#include "../../../sdk/runtime/core/vita_profile.h"
 #include <cmath>
 #include <cstdio>
 using scarface::nv2a::Ilu;
@@ -39,6 +40,16 @@ int main(){
     size_t covered=0,calls=0;
     Chunks(kMaxIndices,[&](size_t at,size_t n){check(at==covered&&n%3==0&&n<=kChunkIndices,"GXM contiguous triangles");covered+=n;++calls;});
     check(covered==kMaxIndices&&calls==64,"GXM full mesh chunk coverage");
+    scarface::profile::FrameWindow timing;
+    check(timing.Stats().samples==0,"empty frame window");
+    for(unsigned i=1;i<=120;++i)timing.Add(i);
+    auto stats=timing.Stats();
+    check(stats.samples==120&&stats.mean==60&&stats.p95==114&&stats.p99==119&&stats.max==120,"frame percentile nearest rank");
+    timing.Add(1000);stats=timing.Stats();
+    check(stats.samples==120&&stats.max==1000&&stats.p99==120,"frame window overwrite");
+    check(scarface::profile::ValidStackFree(0,2048)&&scarface::profile::ValidStackFree(2048,2048)&&!scarface::profile::ValidStackFree(-1,2048)&&!scarface::profile::ValidStackFree(2049,2048),"stack sample range");
+    scarface::profile::IoCounters io;io.Record(512,500,12,3);io.Record(4096,4096,80,4);
+    check(io.reads==2&&io.bytes==4596&&io.small==1&&io.read_us==92&&io.lock_us==7,"io counter accounting");
     if(!failures)std::puts("NV2A ILU reference checks PASS");
     return failures?1:0;
 }

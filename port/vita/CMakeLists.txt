@@ -44,6 +44,8 @@ vita_create_vpk(ScarfaceVita-KernelProbe.vpk SCFVIT005 kernel-eboot.bin VERSION 
 # This is a compile-only gate, not a game link or a gameplay test.
 add_library(renderer_compile_gate OBJECT
   game/reference_backend.cpp
+  "${SDK}/kernel/threads.cpp"
+  "${SDK}/kernel/files.cpp"
   "${SDK}/gpu/vertex.cpp"
   "${SDK}/gpu/texture.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/../android/vk_tex_neon.cpp")

@@ -168,6 +168,9 @@ struct Thread : Object {
     uint32_t exit_code = 0;
     int priority = 0;
     std::atomic<int> suspend{0};
+#ifdef __vita__
+    std::atomic<int32_t> native_tid{-1};
+#endif
     // diagnostics: the last kernel export this thread called and what it is blocked on now
     std::atomic<uint32_t> hle_ordinal{0xFFFFFFFFu};
     std::atomic<uint32_t> hle_return{0};
