@@ -223,17 +223,26 @@ class RefBackend final:public Backend{
    LOGR("[paths] frame=%llu draws=%llu gpu_handled=%llu cpu_flat=%llu cpu_tri=%llu skipped=%llu partition_ok=%u",(unsigned long long)frame,(unsigned long long)window_draws,(unsigned long long)window_gpu,(unsigned long long)window_flat,(unsigned long long)window_tri,(unsigned long long)drop,unsigned(window_draws==window_gpu+window_flat+window_tri+drop));
    LOGR("[reject] count=%llu target=%llu texture=%llu assemble=%llu topology_or_vertices=%llu vertex_program=%llu vertex_layout=%llu vertex_range=%llu",(unsigned long long)rejected[0],(unsigned long long)rejected[1],(unsigned long long)rejected[2],(unsigned long long)rejected[3],(unsigned long long)rejected[4],(unsigned long long)rejected[5],(unsigned long long)rejected[6],(unsigned long long)rejected[7]);
    LOGR("[path_us] texture=%llu assemble=%llu vertices=%llu cpu_flat=%llu gxm_attempt=%llu cpu_tri=%llu present_copy=%llu present_wait=%llu",(unsigned long long)texture_us,(unsigned long long)assembly_us,(unsigned long long)vertex_us,(unsigned long long)flat_us,(unsigned long long)native_us,(unsigned long long)triangle_us,(unsigned long long)present_copy_us,(unsigned long long)present_wait_us);
-   LOGR("[tex_layout] linear=%llu swizzled=%llu",(unsigned long long)linear_tex,(unsigned long long)swizzled_tex);for(unsigned i=0;i<256;++i)if(formats[i])LOGR("[tex_format] fmt=%02x requests=%llu",i,(unsigned long long)formats[i]);
+   LOGR("[tex_cache] hits_total=%llu misses_total=%llu compare_bytes_total=%llu snapshot_bytes=%u",(unsigned long long)tex_hits,(unsigned long long)tex_misses,(unsigned long long)tex_compare_bytes,unsigned(tex_snapshot.size()));LOGR("[tex_layout] linear=%llu swizzled=%llu",(unsigned long long)linear_tex,(unsigned long long)swizzled_tex);for(unsigned i=0;i<256;++i)if(formats[i])LOGR("[tex_format] fmt=%02x requests=%llu",i,(unsigned long long)formats[i]);
    std::fill_n(rejected,RejectCount,0);std::fill_n(formats,256,0);linear_tex=swizzled_tex=0;window_draws=window_gpu=window_flat=window_tri=0;texture_us=assembly_us=vertex_us=flat_us=native_us=triangle_us=present_copy_us=present_wait_us=0;
  }
  struct PathTimer {uint64_t& out;uint64_t begin; explicit PathTimer(uint64_t& v):out(v),begin(sceKernelGetProcessTimeWide()){} ~PathTimer(){out+=sceKernelGetProcessTimeWide()-begin;}};
- NativeRaster native; RowPool pool; Assembled a;std::vector<Vertex> verts;std::vector<uint8_t> tex;std::array<uint32_t, W> xs{};
- bool Texture(const State& s,TextureDesc& d){if(!s.textures[0]){d.width=d.height=1;d.linear=false;tex.assign(4,255);return true;}if(!checked(s.textures[0],20)||!Describe(s.textures[0],d)||d.cube||d.depth!=1||d.width>2048||d.height>2048||!d.width||!d.height)return false;
+ NativeRaster native; RowPool pool; Assembled a;std::vector<Vertex> verts;std::vector<uint8_t> tex,tex_snapshot; TextureDesc tex_key{}; bool tex_valid=false; uint64_t tex_hits=0,tex_misses=0,tex_compare_bytes=0;std::array<uint32_t, W> xs{};
+ bool Texture(const State& s,TextureDesc& d){if(!s.textures[0]){tex_valid=false;d.width=d.height=1;d.linear=false;tex.assign(4,255);return true;}if(!checked(s.textures[0],20)||!Describe(s.textures[0],d)||d.cube||d.depth!=1||d.width>2048||d.height>2048||!d.width||!d.height)return false;
   if(d.format<256)++formats[d.format];if(d.linear)++linear_tex;else ++swizzled_tex;
   const auto h=Format(d.format).host;if(h!=Host::BGRA8&&h!=Host::BC1&&h!=Host::BC2&&h!=Host::BC3){LOG_FIRST(16,"[reference_texture] unsupported format=%02x %ux%u",d.format,d.width,d.height);return false;}
   native.SyncRange(d.data,LevelSize(d,0));auto* src=checked(d.data,LevelSize(d,0));if(!src){LOG_FIRST(16,"[reference_texture] unmapped data=%08x bytes=%u",d.data,LevelSize(d,0));return false;}
-  if(h==Host::BC1||h==Host::BC2||h==Host::BC3){tex.resize(size_t(d.width)*d.height*4);if(h==Host::BC1)vk_tex::DecodeBC1ToRGBA8(src,tex.data(),d.width,d.height);else if(h==Host::BC2)vk_tex::DecodeBC2ToRGBA8(src,tex.data(),d.width,d.height);else vk_tex::DecodeBC3ToRGBA8(src,tex.data(),d.width,d.height);for(size_t j=0;j<tex.size();j+=4)std::swap(tex[j],tex[j+2]);}
-  else{uint32_t pitch=0;const uint32_t* palette=nullptr;if(d.format==0x0b)return false;DecodeLevel(d,0,0,src,palette,tex,pitch);}return tex.size()>=size_t(d.width)*d.height*4;}
+  const size_t raw_size=LevelSize(d,0),decoded_size=size_t(d.width)*d.height*4;
+  // A one-entry, byte-verified cache: no guest address alone can prove texture contents immutable.
+  constexpr size_t snapshot_limit=1024*1024;
+  const bool eligible=raw_size<=snapshot_limit&&decoded_size<=4*snapshot_limit;
+  if(eligible&&tex_valid&&tex_key.data==d.data&&tex_key.width==d.width&&tex_key.height==d.height&&tex_key.pitch==d.pitch&&tex_key.format==d.format&&tex_key.linear==d.linear&&tex_snapshot.size()==raw_size&&tex.size()>=decoded_size){
+    tex_compare_bytes+=raw_size;
+    if(!memcmp(tex_snapshot.data(),src,raw_size)){++tex_hits;return true;}
+  }
+  ++tex_misses;tex_valid=false;
+  if(h==Host::BC1||h==Host::BC2||h==Host::BC3){tex.resize(size_t(d.width)*d.height*4);if(h==Host::BC1)vk_tex::DecodeBC1ToRGBA8(src,tex.data(),d.width,d.height);else if(h==Host::BC2)vk_tex::DecodeBC2ToRGBA8(src,tex.data(),d.width,d.height);else vk_tex::DecodeBC3ToRGBA8(src,tex.data(),d.width,d.height);size_t j=0;for(;j+32<=tex.size();j+=32){auto px=vld4_u8(tex.data()+j);std::swap(px.val[0],px.val[2]);vst4_u8(tex.data()+j,px);}for(;j<tex.size();j+=4)std::swap(tex[j],tex[j+2]);}
+  else{uint32_t pitch=0;const uint32_t* palette=nullptr;if(d.format==0x0b)return false;DecodeLevel(d,0,0,src,palette,tex,pitch);}if(tex.size()<decoded_size)return false;if(eligible){tex_snapshot.assign(src,src+raw_size);tex_key=d;tex_valid=true;}return true;}
  bool Flat(Image& dst,const DrawBlend& blend,const SolidCombiner& comb){
     if(blend.test||blend.mask!=0x01010101||a.indices.size()!=6||verts.empty())return false;
     if(blend.enabled&&(blend.src!=0x302||blend.dst!=0x303||blend.op!=0x8006))return false;
