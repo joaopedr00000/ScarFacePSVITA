@@ -17,7 +17,7 @@ jobs:
           ref: 26da8ebc44717147d002c60d4a80cd6604aace7f
           persist-credentials: false
       - name: Install frontend libraries
-        run: sudo apt-get update -qq && sudo apt-get install -y glslang-dev glslang-tools spirv-tools spirv-cross libspirv-cross-c-shared-dev
+        run: sudo apt-get update -qq && sudo apt-get install -y glslang-dev glslang-tools spirv-headers spirv-tools spirv-cross libspirv-cross-c-shared-dev
       - name: Configure full compiler
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPENSHACCG_ENABLE_GLSLANG=ON -DOPENSHACCG_ENABLE_SPIRV_TOOLS=ON -DOPENSHACCG_ENABLE_SPIRV_CROSS=ON
       - name: Build and test compiler
