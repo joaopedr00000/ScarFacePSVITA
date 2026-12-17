@@ -1,0 +1,9 @@
+# Vita renderer compatibility gate
+Target: 960x544 fixed 30 FPS, 33.333 ms. Source: NX's shared Android Vulkan renderer and Switch context, inspected 2026-12-17. References: https://github.com/DrDecki/vkvita/blob/main/docs/COVERAGE.md and https://github.com/DrDecki/vkvita/blob/main/docs/SHADERS.md.
+- Select Vulkan 1.0 subset, one graphics/transfer queue, headless surface; replace Nintendo VI surface and platform calls. No direct compute calls in inspected backend.
+- Use binary fences/semaphores, not timeline extensions; avoid synchronous readback on render thread. Occlusion queries exist but reading waits for GPU.
+- Existing Switch vkCmdBlitImage scales on CPU in VkVita. Replace presentation with GPU fullscreen triangle or direct rendering; no extra full-screen copies unless necessary.
+- Dynamic blend constants unsupported; inspect title's use, do not silently drop. Color/depth/stencil clears use a quad within scene if shader is available; avoid scene split. One color attachment. Texture array, integer texture and shader-write storage unsupported.
+- NV2A vertex/fragment shader translation must pass actual shader compilation. SPIR-V needs Cg compiler or cached GXP; use legally provisioned compiler on device, ship compiled shaders only if permitted. Preserve highp positions, depth and UV when needed; test mediump lighting and lowp color individually. Toksvig only for actual normal-map material path; no extra pass.
+- Memory: 112 MiB VMEM cap includes display surfaces, depth, textures, shader and ring pools; set resource allocator counters and eviction before asserting fit. GPU, audio, per-core, peak memory and frametime are unmeasured.
+- GPLv3: no vkvita code linked or copied until license compatibility established for the full fork. No private game data published. VitaGL is fallback not selected for this Vulkan source.

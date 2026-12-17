@@ -35,7 +35,7 @@ public:
         const uint32_t last=uint32_t(uint64_t(va)+bytes-1)>>22;
         for(uint32_t i=va>>22;i<=last;++i){
             auto& leaf=root[i];
-            if(!leaf){leaf.reset(new(std::nothrow) Leaf);if(!leaf)return false;__atomic_store_n(&view.leaves[i],leaf->p,__ATOMIC_RELEASE);}
+            if(!leaf){leaf.reset(new(std::nothrow) Leaf);if(!leaf)return false;__atomic_store_n(&view.leaves[i],&leaf->p[0],__ATOMIC_RELEASE);}
         }
         return true;
     }
