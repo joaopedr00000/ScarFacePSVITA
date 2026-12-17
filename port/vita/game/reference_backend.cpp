@@ -2,6 +2,9 @@
 #include "nv2a_ilu.h"
 #include "nv2a_combiner.h"
 #include "gxm_chunks.h"
+#ifdef SCARFACE_NATIVE_SOLID_PROFILE
+#include "native_solid_private.h"
+#endif
 #ifdef SCARFACE_CAPTURE_SHADERS
 #include "shader_capture.h"
 #endif
@@ -121,6 +124,9 @@ class NativeRaster {
  bool End(){int rc=sceGxmEndScene(ctx,nullptr,nullptr);if(rc<0){LOG_FIRST(8,"[gxm] end failed %08x",unsigned(rc));return false;}uint64_t t=sceKernelGetProcessTimeWide();sceGxmFinish(ctx);finish_us+=sceKernelGetProcessTimeWide()-t;++finish_calls;return true;}
  bool Blit(const vita2d_texture* t,unsigned w,unsigned h,float u,float v,SceGxmFragmentProgram* f){auto* vs=static_cast<vita2d_texture_vertex*>(vita2d_pool_memalign(6*sizeof(vita2d_texture_vertex),16));if(!vs)return false;const vita2d_texture_vertex q[6]={{0,0,0,0,0},{float(w),0,0,u,0},{0,float(h),0,0,v},{float(w),0,0,u,0},{float(w),float(h),0,u,v},{0,float(h),0,0,v}};memcpy(vs,q,sizeof q);auto* old=_vita2d_textureTintFragmentProgram;_vita2d_textureTintFragmentProgram=f;vita2d_draw_array_textured(t,SCE_GXM_PRIMITIVE_TRIANGLES,vs,6,0xffffffff);_vita2d_textureTintFragmentProgram=old;return true;}
 public:
+#ifdef SCARFACE_NATIVE_SOLID_PROFILE
+#include "native_solid_profile.inc"
+#endif
  bool Pending()const{return pending!=0;}
  void FlushPending(){
   if(!pending)return;
@@ -306,6 +312,9 @@ public:
   if(a.topology!=Topology::Triangles||a.vertices.empty()||a.vertex_count>65535){RejectDraw(TopologyLimit);return;}
 #ifdef SCARFACE_CAPTURE_SHADERS
   scarface::capture::Draw(s,a,frames.load(),draws);
+#endif
+#ifdef SCARFACE_NATIVE_SOLID_PROFILE
+  {PathTimer t(native_us);if(native.DrawSolidProfile(dst,s,a)){++window_gpu;return;}}
 #endif
   {PathTimer timer(vertex_us);verts.resize(a.vertex_count);unsigned nr=__builtin_popcount(unsigned(a.regs));if(!nr||a.vertices.size()!=size_t(a.vertex_count)*nr*4){RejectDraw(VertexLayout);return;}for(unsigned k=0;k<a.vertex_count;k++){std::array<V4,16> in{};for(auto& v:in)v={0,0,0,1};in[3]={1,1,1,1};unsigned j=0;for(unsigned r=0;r<16;r++)if(a.regs&(1u<<r)){memcpy(in[r].data(),&a.vertices[(size_t(k)*nr+j++)*4],16);}V4 p,t,c;if(a.pretransformed){p=in[0];t=in[9];c=in[3];}else if(s.vs_handle&1){if(!vertex_program(s,in,p,t,c)){RejectDraw(VertexProgram);return;}}else{RejectDraw(VertexLayout);return;}if(!std::isfinite(p[0])||!std::isfinite(p[1])||std::abs(p[0])>8192||std::abs(p[1])>8192){RejectDraw(VertexRange);return;}verts[k]={p[0],p[1],t[0],t[1],c};}}
   count_visibility=s.simple[kMCountEnable/4]!=0;
