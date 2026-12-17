@@ -121,17 +121,8 @@ int main(){
     SceKernelFreeMemorySizeInfo freeinfo{};freeinfo.size=sizeof freeinfo;
     int rc=sceKernelGetFreeMemorySize(&freeinfo);
     LOGR("[RAM][VMEM] free query status=%08X user=%u cdram=%u phycont=%u",unsigned(rc),unsigned(freeinfo.size_user),unsigned(freeinfo.size_cdram),unsigned(freeinfo.size_phycont));
-    BootTrace("XBE verified; before fiber module");
-    int fiber_rc=sceSysmoduleLoadModule(SCE_SYSMODULE_FIBER);
-    LOGR("[fiber=native] module load rc=%08X",unsigned(fiber_rc));
-    if(fiber_rc<0){
-#ifdef SCARFACE_VIRTUAL_DIAGNOSTICS
-        LOGW("[virtual-only] missing native fiber module: attempting HLE; self-test remains required");
-#else
-        BootTrace("fiber module load failed");LOGE("[fiber] module load failed");logx::Flush();return 8;
-#endif
-    }
-    BootTrace("before fiber selftest");
+    BootTrace("XBE verified; before ARM fiber selftest");
+    LOGR("[fiber=custom_arm] using native ARM context switching; no SceFiber module dependency");
     if(!fibers::RunSelfTest()){LOGE("[fiber=native] selftest FAIL");logx::Flush();return 8;}
     LOGR("[fiber=native][file_io=on] selftest PASS");
     BootTrace("fiber selftest passed; input init");
