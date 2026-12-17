@@ -44,9 +44,9 @@
       LOG_FIRST(4,"[native_solid] matched code; unsupported state scissor=%u dims=%ux%u",s.scissor_count,dst.d.width,dst.d.height);return false;
   }
   const auto& scale=s.vsc[58];const auto& offset=s.vsc[59];
-  if(scale!=V4{dst.d.width*.5f,-dst.d.height*.5f,s.zscale,0}||
+  if(scale!=V4{dst.d.width*.5f,-(dst.d.height*.5f),s.zscale,0}||
      offset!=V4{dst.d.width*.5f,dst.d.height*.5f,0,0}||
-     s.vsc[113]!=V4{0,0,0,1}||s.vsc[151]!=V4{1,1,1,1})return false;
+     s.vsc[113]!=V4{0,0,0,1}||s.vsc[151]!=V4{1,1,1,1}){LOG_FIRST(4,"[native_solid] viewport/constant guard declined");return false;}
   for(unsigned r=110;r<=113;r++)for(float f:s.vsc[r])if(!std::isfinite(f))return false;
   for(unsigned i=0;i<6;i++){
    if(a.indices[i]>=6)return false;
@@ -56,7 +56,7 @@
    float z=0;for(unsigned j=0;j<4;j++)z+=v[j]*s.vsc[112][j];
    if(z<0||z>1)return false;
   }
-  if(!InitSolid())return false;
+  if(!InitSolid()){LOG_FIRST(4,"[native_solid] GXP init failed");return false;}
   FlushPending();
   auto* copy=Program(true,Opaque());if(!copy)return false;
   auto* bp=static_cast<uint32_t*>(vita2d_texture_get_datap(base));const unsigned bs=vita2d_texture_get_stride(base)/4;
