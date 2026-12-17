@@ -13,6 +13,12 @@ inline void Draw(const gpu::State& s,const gpu::Assembled& a,uint64_t frame,uint
     static std::set<std::vector<uint32_t>> seen;
     if(seen.size()>=128)return;
     std::vector<uint32_t> key={uint32_t(a.regs),uint32_t(a.pretransformed),s.vs->program_type,uint32_t(s.vs->program.size()),uint32_t(s.vs->decl.size()),uint32_t(bool(s.ps))};
+    // Include compile-time pipeline variants, not dynamic uniform values.
+    key.push_back(s.rs[gpu::kRsPsTextureModes]);
+    key.push_back(s.rs[gpu::kRsTwoSidedLighting]);
+    key.push_back(s.simple[gpu::kMAlphaTestEnable/4]);
+    key.push_back(s.simple[gpu::kMAlphaFunc/4]);
+    for(unsigned i=0;i<4;++i){key.push_back(s.textures[i]!=0);key.push_back(s.tss[i][gpu::kTssAlphaKill]);}
     key.insert(key.end(),s.vs->program.begin(),s.vs->program.end());
     key.insert(key.end(),s.vs->decl.begin(),s.vs->decl.end());
     if(s.ps)key.insert(key.end(),s.ps->def,s.ps->def+60);

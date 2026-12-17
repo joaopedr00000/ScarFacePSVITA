@@ -150,11 +150,12 @@ def fragment(cap):
     if not d:raise Unsupported("fixed-function pixel shader not in this subset")
     modes=cap["rs"][136];count=d[53]&255
     if count>8:raise Unsupported("combiner count")
-    if cap["simple"][0x300//4] or any(cap["tss"][s*32+11] for s in range(4)):
-        raise Unsupported("alpha test/kill needs shader variant")
+    alpha_test=bool(cap["simple"][0x300//4])
+    alpha_func=cap["simple"][0x33c//4]
+    if alpha_test and not 0x200<=alpha_func<=0x207:raise Unsupported("invalid alpha compare")
     if cap["rs"][141]:raise Unsupported("two-sided varying selection")
     body=["float4 r0=float4(0,0,0,0),r1=float4(0,0,0,0),r2=float4(0,0,0,0);",
-          "float4 r3=float4(fogcolor.rgb,i.fog),r4=i.d0,r5=i.d1;",
+          "float4 r3=float4(fogcolor.rgb,saturate(i.fog)),r4=i.d0,r5=(psstate.x!=0?i.d1:float4(0,0,0,1));",
           "float4 r6=float4(0,0,0,0),r7=float4(0,0,0,0);",
           "float4 r12=float4(0,0,0,1),r13=float4(0,0,0,0),r14=float4(0,0,0,0),r15=float4(0,0,0,0);"]
     varyings=["d0","d1","fog"]
@@ -166,7 +167,9 @@ def fragment(cap):
             varyings.append(f"tc{i}")
             samplers.append(f"uniform sampler2D tex{i};\nuniform float4 texscale{i};\n")
             body.append(f"float4 r{i+8}=tex2D(tex{i},i.tc{i}.xy/i.tc{i}.w*texscale{i}.xy);")
+            if cap["tss"][i*32+11]:body.append(f"if(r{i+8}.a==0)discard;")
         else:raise Unsupported("texture mode %d stage %d"%(mode,i))
+    if modes&31:body.append("r12.a=r8.a;")
     def mapped(token,alpha):
         reg=token&15
         lane=("a" if token&16 else "b") if alpha else ("aaa" if token&16 else "rgb")
@@ -195,7 +198,7 @@ def fragment(cap):
                     writes.append(f"r{dest}.{pre}={val};")
                     if not alpha and blue:writes.append(f"r{dest}.a={val}.b;")
         body.extend(writes);body.append("}")
-    if not(d[8] or d[9]):body.append("return saturate(r12);")
+    if not(d[8] or d[9]):body.append("float4 outc=float4(lerp(r3.rgb,r12.rgb,r3.a),r12.a);")
     else:
         fl=d[9]&255
         body.append("r1=pc[16];r2=pc[17];")
@@ -203,8 +206,13 @@ def fragment(cap):
         body.append("r14.rgb="+("saturate("+total+")" if fl&128 else total)+";")
         body.append("r15.rgb="+mapped(d[9]>>24,False)+"*"+mapped(d[9]>>16,False)+";")
         a,b,c,e=[mapped(d[8]>>sh,False) for sh in (24,16,8,0)]
-        body.append(f"return saturate(float4({a}*{b}+(1-{a})*{c}+{e},{mapped(d[9]>>8,True)}));")
-    return varying_struct(varyings)+"uniform float4 pc[18];\nuniform float4 fogcolor;\n"+"".join(samplers)+"float4 main(VOut i):COLOR0{\n"+"\n".join(body)+"\n}\n",varyings
+        body.append(f"float4 outc=float4({a}*{b}+(1-{a})*{c}+{e},{mapped(d[9]>>8,True)});")
+    if alpha_test:
+        body.append("float av=floor(saturate(outc.a)*255+0.5);")
+        compare=["false","av<psstate.y","av==psstate.y","av<=psstate.y","av>psstate.y","av!=psstate.y","av>=psstate.y","true"][alpha_func-0x200]
+        if compare!="true":body.append(f"if(!({compare}))discard;")
+    body.append("return saturate(outc);")
+    return varying_struct(varyings)+"uniform float4 pc[18];\nuniform float4 fogcolor;\nuniform float4 psstate;\n"+"".join(samplers)+"float4 main(VOut i):COLOR0{\n"+"\n".join(body)+"\n}\n",varyings
 
 def generate(path, directory):
     cap=read_capture(path)

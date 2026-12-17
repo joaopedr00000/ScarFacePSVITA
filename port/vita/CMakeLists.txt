@@ -51,5 +51,5 @@ add_library(renderer_compile_gate OBJECT
   "${CMAKE_CURRENT_SOURCE_DIR}/../android/vk_tex_neon.cpp")
 target_include_directories(renderer_compile_gate PRIVATE "${SDK}" "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 target_compile_features(renderer_compile_gate PRIVATE cxx_std_20)
-target_compile_definitions(renderer_compile_gate PRIVATE SCARFACE_SEGMENTED_GUEST XBE_RAW_VERTICES=0)
+target_compile_definitions(renderer_compile_gate PRIVATE SCARFACE_SEGMENTED_GUEST XBE_RAW_VERTICES=0 SCARFACE_CAPTURE_SHADERS=1)
 target_compile_options(renderer_compile_gate PRIVATE -O2 -marm -mcpu=cortex-a9 -mfpu=neon -fno-strict-aliasing -fexceptions)
