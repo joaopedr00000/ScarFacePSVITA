@@ -55,5 +55,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Scarface-xbe-recomp-linux
-          path: build/host/xbe_recomp
+          path: |
+            build/host/xbe_recomp
+            config/game.toml
+            sdk/xdk/**
+            sdk/runtime/**
+            port/vita/**
+            src/game/**
           if-no-files-found: error
