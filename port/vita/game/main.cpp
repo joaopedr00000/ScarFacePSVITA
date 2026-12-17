@@ -84,13 +84,27 @@ static bool CheckGameFiles(){
  };unsigned ok=0;uint64_t bytes=0;for(const auto& e:files){std::string path=std::string(game)+"/"+e.name;SceIoStat st{};int rc=sceIoGetstat(path.c_str(),&st);if(rc<0||uint64_t(st.st_size)!=e.size){LOGE("[game_data] missing or size mismatch %s rc=%08X",e.name,unsigned(rc));continue;}SceUID fd=sceIoOpen(path.c_str(),SCE_O_RDONLY,0);if(fd<0){LOGE("[game_data] open failed %s",e.name);continue;}unsigned char first=0,last=0;bool read=sceIoRead(fd,&first,1)==1&&sceIoLseek(fd,e.size-1,SCE_SEEK_SET)>=0&&sceIoRead(fd,&last,1)==1;sceIoClose(fd);if(!read){LOGE("[game_data] endpoint read failed %s",e.name);continue;}++ok;bytes+=e.size;}
  LOGR("[game_data] files=%u/%u bytes=%llu size_and_endpoint_read_only=1 streamed_on_demand=1",ok,unsigned(sizeof files/sizeof files[0]),(unsigned long long)bytes);return ok==sizeof files/sizeof files[0];
 }
+// Low-level startup diagnostics, independent of the C++ logger.
+static void BootTrace(const char* stage){
+    sceIoMkdir("ux0:data/ScarfaceVita",0777);
+    sceIoMkdir("ux0:data/ScarfaceVita/logs",0777);
+    SceUID fd=sceIoOpen("ux0:data/ScarfaceVita/logs/boot-b031-stages.txt",SCE_O_WRONLY|SCE_O_CREAT|SCE_O_APPEND,0777);
+    if(fd>=0){size_t n=0;while(stage[n])++n;sceIoWrite(fd,stage,n);sceIoWrite(fd,"\n",1);sceIoClose(fd);}
+}
+__attribute__((constructor(101))) static void EarlyBootTrace(){BootTrace("B031: early constructor");}
 int main(){
+    BootTrace("B031: main entry");
     sceIoMkdir(root,0777);sceIoMkdir("ux0:data/ScarfaceVita/logs",0777);sceIoMkdir("ux0:data/ScarfaceVita/hdd",0777);
-    logx::Init("ux0:data/ScarfaceVita/logs","boot-b020");
+    BootTrace("before logger");
+    logx::Init("ux0:data/ScarfaceVita/logs","boot-b031");
+    BootTrace("logger initialized");
     LOGR("[boot][renderer=hybrid_gxm][segmented=on][fps_target=30][GPU=conditional][DMR=unknown] Real Scarface XBE boot candidate; partitions 6,7,61 O1; multicore rows; full disc preflight; role-aware native stacks; expanded RAM + optional DMR; 160 MiB guest arenas; native GXM raster for compatible passes; CPU fallback; native controller sampling + short press buffering; skip publisher logo playlist via original completion");
-    RequestDmr();
+    BootTrace("DMR disabled; memory query");
+    MemorySnapshot("before_preflight");
+    BootTrace("before game file preflight");
     if(!CheckGameFiles()){logx::Flush();return 9;}
     logx::Flush();
+    BootTrace("preflight passed; opening XBE");
     std::ifstream f(std::string(game)+"/default.xbe",std::ios::binary);
     if(!f){LOGE("[boot][file_io=on] Missing %s/default.xbe",game);logx::Flush();return 2;}
     f.seekg(0,std::ios::end);const auto length=f.tellg();f.seekg(0);
@@ -98,6 +112,7 @@ int main(){
     std::vector<uint8_t> xbe(size_t(length),0);
     if(!f.read(reinterpret_cast<char*>(xbe.data()),xbe.size())){LOGE("[boot] XBE read failed");logx::Flush();return 4;}
     f.close();
+    BootTrace("XBE read; computing hash");
     alignas(8) uint8_t sha[116]{}, digest[20]{};
     crypto::ShaInit(sha);crypto::ShaUpdate(sha,xbe.data(),xbe.size());crypto::ShaFinal(sha,digest);
     char hex[41]{};for(unsigned i=0;i<20;i++)std::snprintf(hex+i*2,3,"%02x",unsigned(digest[i]));
@@ -106,14 +121,26 @@ int main(){
     SceKernelFreeMemorySizeInfo freeinfo{};freeinfo.size=sizeof freeinfo;
     int rc=sceKernelGetFreeMemorySize(&freeinfo);
     LOGR("[RAM][VMEM] free query status=%08X user=%u cdram=%u phycont=%u",unsigned(rc),unsigned(freeinfo.size_user),unsigned(freeinfo.size_cdram),unsigned(freeinfo.size_phycont));
+    BootTrace("XBE verified; before fiber module");
     int fiber_rc=sceSysmoduleLoadModule(SCE_SYSMODULE_FIBER);
     LOGR("[fiber=native] module load rc=%08X",unsigned(fiber_rc));
-    if(fiber_rc<0)return 7;
+    if(fiber_rc<0){
+#ifdef SCARFACE_VIRTUAL_DIAGNOSTICS
+        LOGW("[virtual-only] missing native fiber module: attempting HLE; self-test remains required");
+#else
+        BootTrace("fiber module load failed");LOGE("[fiber] module load failed");logx::Flush();return 8;
+#endif
+    }
+    BootTrace("before fiber selftest");
     if(!fibers::RunSelfTest()){LOGE("[fiber=native] selftest FAIL");logx::Flush();return 8;}
     LOGR("[fiber=native][file_io=on] selftest PASS");
+    BootTrace("fiber selftest passed; input init");
     input::Init();
+    BootTrace("before game init");
     if(app::kGame.init)app::kGame.init();
+    BootTrace("before guest kernel boot");
     if(!kernel::Boot(std::move(xbe),"default.xbe",game,std::string(root)+"/hdd")){LOGE("[boot] original kernel Boot returned false");logx::Flush();return 5;}
+    BootTrace("guest kernel boot returned");
     LOGR("[boot][entry_thread=scheduled][renderer=hybrid_gxm] kernel Boot returned true; does not prove guest reached entry");
     logx::Flush();
     uint64_t next_report=0;
