@@ -1,5 +1,6 @@
 #include "nv2a_ilu.h"
 #include "nv2a_combiner.h"
+#include "gxm_chunks.h"
 #include <cmath>
 #include <cstdio>
 using scarface::nv2a::Ilu;
@@ -32,6 +33,12 @@ int main(){
     regs={}; regs[4]={0,0,1,1}; regs[5]={0,0,.25f,1};
     scarface::nv2a::CombinerStagePair(regs,0x04200000u,0x000800c0u,0x05200420u,0x00004d00u,true);
     check(near(regs[12][3],1.f)&&near(regs[13][3],.25f),"combiner old mux selector");
+    using namespace scarface::gxm;
+    check(!FitsScene(0,20)&&!FitsScene(4,20)&&!FitsScene(kMaxIndices+3,20),"GXM invalid mesh sizes");
+    check(FitsScene(3075,20)&&FitsScene(kMaxIndices,20)&&!FitsScene(kMaxIndices,32),"GXM bounded pool");
+    size_t covered=0,calls=0;
+    Chunks(kMaxIndices,[&](size_t at,size_t n){check(at==covered&&n%3==0&&n<=kChunkIndices,"GXM contiguous triangles");covered+=n;++calls;});
+    check(covered==kMaxIndices&&calls==64,"GXM full mesh chunk coverage");
     if(!failures)std::puts("NV2A ILU reference checks PASS");
     return failures?1:0;
 }

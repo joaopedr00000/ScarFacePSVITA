@@ -2,7 +2,7 @@ name: NV2A shader reference checks
 on:
   push:
     branches: ["diagnostics/renderer-path-audit"]
-    paths: ["port/vita/game/nv2a_ilu.h", "port/vita/game/nv2a_ilu_test.cpp", "port/vita/game/reference_backend.cpp", ".github/workflows/nv2a-reference-checks.yml"]
+    paths: ["port/vita/game/nv2a_ilu.h", "port/vita/game/nv2a_combiner.h", "port/vita/game/gxm_chunks.h", "port/vita/game/nv2a_ilu_test.cpp", "port/vita/game/reference_backend.cpp", ".github/workflows/nv2a-reference-checks.yml"]
   workflow_dispatch:
 permissions:
   contents: read
